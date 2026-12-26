@@ -14,7 +14,7 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 
 **The local environment of Codex is off** (`CODEX_EXEC_SERVER_URL=none`). Otherwise a command could run in the main APP, beside `auth.json`. A session without an environment has nowhere to run commands.
 
-**One exec-server for each loaded session, behind an address that never changes.** Codex wants a web socket and the process speaks on stdio, so a bridge on 127.0.0.1 stands between them, closed by a token. Codex reconnects to the same address by itself, but a thread whose address is dead hangs. The process starts before a turn and ends after ten idle minutes.
+**One exec-server for each loaded session, behind an address that never changes.** Codex wants a web socket and the process speaks on stdio, so a bridge on 127.0.0.1 stands between them, closed by a token. Codex reconnects to the same address by itself, but only once after a process was lost, for example when the owner of the lease restarts: the new process does not know the old connection. So a turn that finds no connection registers the environment again; a thread whose address is dead hangs. The process starts before a turn and ends after ten idle minutes.
 
 **`thread/start` gets no environment, every `turn/start` does.** The process is tagged with the ID of the session, which does not exist before `thread/start`; that call would wait five seconds for it.
 

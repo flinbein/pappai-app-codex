@@ -53,6 +53,18 @@ test('a process that was killed does not hold the next turn', async t => {
   assert.ok(next.started < 5000, `${next.started} ms`);
 });
 
+test('a process that was lost long before the next turn does not hold it', async t => {
+  const w = await world(t);
+  const s = await w.start();
+  await w.ask(s);
+  for (const pid of execServers()) process.kill(pid, 'SIGKILL');
+  // Codex comes back once, finds a process that does not know it, and gives up.
+  await new Promise(r => setTimeout(r, 1500));
+  const next = await w.ask(s);
+  assert.deepEqual([next.status, next.output], ['completed', `[${s.id}]`]);
+  assert.ok(next.started < 5000, `${next.started} ms`);
+});
+
 test('an idle session keeps no process and wakes up for a turn', async t => {
   const w = await world(t, {idleMs: 200});
   const s = await w.start();

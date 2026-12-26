@@ -52,7 +52,12 @@ export class ExecBridge {
       selection: {environmentId: key, cwd}, url,
       bind: session => link.bind(session),
       // Called before every turn: a turn that starts without an environment waits for it in silence.
-      ensure: async () => { await register(); await link.wake(); },
+      ensure: async () => {
+        // Codex comes back to a lost process once. The new one does not know it, and then Codex gives up for good.
+        if (link.lost) known = -1;
+        await register();
+        await link.wake();
+      },
       busy: on => link.busy(on),
       close: () => { this.#links.delete(key); link.close(); },
     };
@@ -67,9 +72,11 @@ export class ExecBridge {
 }
 
 class Link {
-  #o; #session = Promise.withResolvers(); #ws = null; #child = null; #early = []; #asleep = false; #closed = false; #busy = false; #timer; #waiting = []; #ready = false;
+  #o; #session = Promise.withResolvers(); #ws = null; #child = null; #early = []; #asleep = false; #closed = false; #busy = false; #timer; #waiting = []; #ready = false; #lost = false;
   constructor(options) { this.#o = options; this.token = options.token; }
 
+  /** There was a connection, and there is none now. */
+  get lost() { return this.#lost && !this.#ws; }
   bind(session) { this.#session.resolve(session); this.#touch(); }
   busy(on) { this.#busy = on; this.#touch(); }
 
@@ -83,7 +90,7 @@ class Link {
       if (this.#ws !== ws) return;
       if (this.#child) this.#child.stdin.write(line + '\n'); else this.#early.push(line);
     });
-    ws.on('close', () => { if (this.#ws === ws) { this.#ws = null; this.#stopChild(); } });
+    ws.on('close', () => { if (this.#ws === ws) { this.#ws = null; this.#lost = true; this.#stopChild(); } });
     ws.on('error', () => {});
     // While the session sleeps the connection waits here, so that waking up needs no new one.
     if (!this.#asleep) void this.#start(ws);
