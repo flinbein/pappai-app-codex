@@ -66,3 +66,12 @@ test('a turn that asks the user ends all the same', async t => {
   assert.equal((await ask(server, thread.id, 'hi')).status, 'completed');
   assert.equal(provider.requests.length, 2);
 });
+
+test('a refusal of the model fails the turn, not the APP', async t => {
+  const provider = await fakeProvider(t, () => ({status: 400, message: 'bad thing'}));
+  const server = await startServer(t, {provider});
+  const {thread} = await server.rpc('thread/start', {cwd: server.emptyDir, environments: []});
+  const turn = await ask(server, thread.id, 'hi');
+  assert.equal(turn.status, 'failed');
+  assert.match(turn.error.message, /bad thing/);
+});
