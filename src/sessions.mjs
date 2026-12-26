@@ -9,7 +9,7 @@ import { RESTARTED, errorText } from './read.mjs';
 
 const CHANGED_MS = 150, PREVIEW = 200;
 const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'failed'};
-const NO_PROJECT = {config: () => ({}), roots: async () => ({roots: [], warnings: []})};
+const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 const isFinal = item => item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer');
 
 /** @typedef {{mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean}} Access  what the APP that is called adds to a session */
@@ -147,8 +147,8 @@ export class Sessions {
     this.#live.set(session, live);
     this.#rest(live);
   }
-  #config(settings, live) {
-    return {mcp_servers: live.link.config(), ...this.#o.project.config(settings), ...(settings.effort ? {model_reasoning_effort: settings.effort} : {})};
+  #config(settings, live, hidden) {
+    return {mcp_servers: live.link.config(), ...this.#o.project.config(settings, hidden), ...(settings.effort ? {model_reasoning_effort: settings.effort} : {})};
   }
   #instructions(settings, access) { return [serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}), settings.instructions].filter(Boolean).join('\n\n'); }
 
@@ -169,7 +169,7 @@ export class Sessions {
       }
     }
     if (live.generation !== this.#generation || this.#live.get(row.session) !== live) {
-      const params = {threadId: row.session, excludeTurns: true, cwd: this.#o.server.emptyDir, config: this.#config(row.settings, live),
+      const params = {threadId: row.session, excludeTurns: true, cwd: this.#o.server.emptyDir, config: this.#config(row.settings, live, row.state.hidden),
         // Codex writes the instructions down with the first turn; a restart before it would lose them.
         ...(row.state.lastTurn ? {} : {developerInstructions: this.#instructions(row.settings, access)})};
       try {
@@ -209,13 +209,13 @@ export class Sessions {
     try {
       const mcp = await live.link.probe(), missing = mcp.filter(m => !m.ok);
       if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
-      const {roots, warnings} = await this.#o.project.roots({lease, settings, environment: live.env.selection.environmentId});
+      const {roots, hidden, warnings} = await this.#o.project.prepare({lease, settings, environment: live.env.selection.environmentId});
       const {thread} = await this.#o.server.rpc('thread/start', {cwd: this.#o.server.emptyDir, environments: [], ...(settings.model ? {model: settings.model} : {}),
-        developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live), ...(roots.length ? {selectedCapabilityRoots: roots} : {})});
+        developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live, hidden), ...(roots.length ? {selectedCapabilityRoots: roots} : {})});
       session = thread.id;
       // Without a name Codex writes the thread only with its first turn, and a restart would lose the session.
       await this.#o.server.rpc('thread/name/set', {threadId: session, name: title || '-'});
-      this.#o.index.add({session, owner, lease, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp}});
+      this.#o.index.add({session, owner, lease, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden}});
       this.#adopt(live, session);
       this.#publish(live, 'sessions.changed', {change: 'created'});
       return {session, mcp, ...(warnings.length ? {warnings} : {})};
@@ -300,14 +300,14 @@ export class Sessions {
     let fork = null;
     try {
       const mcp = await live.link.probe();
-      const {thread} = await this.#o.server.rpc('thread/fork', {threadId: session, ...this.#part(row, turn), excludeTurns: true, cwd: this.#o.server.emptyDir, ...(merged.model ? {model: merged.model} : {}), config: this.#config(merged, live)});
+      const {thread} = await this.#o.server.rpc('thread/fork', {threadId: session, ...this.#part(row, turn), excludeTurns: true, cwd: this.#o.server.emptyDir, ...(merged.model ? {model: merged.model} : {}), config: this.#config(merged, live, row.state.hidden)});
       fork = thread.id;
       await this.#o.server.rpc('thread/name/set', {threadId: fork, name: title || row.title || '-'});
       // The instructions of a fork are those of its source; new ones follow the history.
       if (settings.instructions) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
       const lastTurn = turn ?? row.state.lastTurn;
       this.#o.index.add({session: fork, owner: row.owner, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: row.preview, settings: merged,
-        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, forkedFrom: session, ...(lastTurn ? {lastTurn} : {})}});
+        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, forkedFrom: session, ...(lastTurn ? {lastTurn} : {})}});
       this.#adopt(live, fork);
       this.#publish(live, 'sessions.changed', {change: 'created'});
       return {session: fork, mcp};
@@ -384,8 +384,8 @@ export class Sessions {
     try {
       const mcp = await live.link.probe(), missing = mcp.filter(m => !m.ok);
       if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
-      const {roots} = lease ? await this.#o.project.roots({lease, settings, environment: live.env.selection.environmentId}) : {roots: []};
-      params = {environments: [], ...(settings.model ? {model: settings.model} : {}), developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live), ...(roots.length ? {selectedCapabilityRoots: roots} : {})};
+      const {roots, hidden} = lease ? await this.#o.project.prepare({lease, settings, environment: live.env.selection.environmentId}) : {roots: [], hidden: []};
+      params = {environments: [], ...(settings.model ? {model: settings.model} : {}), developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live, hidden), ...(roots.length ? {selectedCapabilityRoots: roots} : {})};
     } catch (e) { live.link.close(); live.env?.close(); throw e; }
     const output = await this.#aside(live, params, 'thread/start', {input, settings, outputSchema: resultSchema, signal});
     if (!resultSchema) return {output};
@@ -395,7 +395,7 @@ export class Sessions {
   async handoff({session}, {signal} = {}) {
     const row = this.#o.index.get(session);
     const live = await this.#open({owner: null, lease: null, settings: row.settings, access: {mcpLease: null, mcp: [], pappai: false}, hidden: true});
-    return this.#aside(live, {threadId: session, ...this.#part(row), excludeTurns: true, config: this.#config(row.settings, live)}, 'thread/fork', {input: HANDOFF, settings: row.settings, signal});
+    return this.#aside(live, {threadId: session, ...this.#part(row), excludeTurns: true, config: this.#config(row.settings, live, row.state.hidden)}, 'thread/fork', {input: HANDOFF, settings: row.settings, signal});
   }
 
   // ---- Leases
