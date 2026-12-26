@@ -1,0 +1,20 @@
+{
+  "name": "@flinbein/pappai-app-codex",
+  "version": "0.1.0",
+  "description": "A pappai APP that runs Codex sessions with a ChatGPT subscription",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flinbein/pappai-app-codex.git"
+  },
+  "type": "module",
+  "engines": {"node": ">=26.4.0"},
+  "bin": {"pappai-app-codex-setup": "bin/setup.mjs"},
+  "files": ["bin/", "src/"],
+  "publishConfig": {"access": "public"},
+  "scripts": {"test": "node --test --test-timeout=30000 \"test/*.test.mjs\""},
+  "dependencies": {
+    "@flinbein/pappai-agent-kit": "^0.1.0",
+    "@openai/codex": "0.180.0",
+    "ws": "^8.18.0"
+  }
+}
