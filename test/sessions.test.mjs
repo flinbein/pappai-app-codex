@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { spawnMcp } from '@flinbein/pappai-agent-kit/bridge';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { SessionIndex } from '@flinbein/pappai-agent-kit/sessions';
+import { ExecBridge } from '../src/exec-bridge.mjs';
+import { McpGateway } from '../src/mcp-gateway.mjs';
+import { codexBinary } from '../src/server.mjs';
+import { Sessions } from '../src/sessions.mjs';
+import { codexHome, fakeProvider, once, startServer } from './helpers.mjs';
+
+const FAKE = fileURLToPath(new URL('fake-mcp.mjs', import.meta.url));
+const ACCESS = {mcpLease: null, mcp: [], pappai: false};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** Answers `hold` when the test lets it, `run CMD` with a command, everything else with `re:`. */
+async function world(t, {limits = {}, answer, failures = {}, ...options} = {}) {
+  const held = [];
+  const provider = await fakeProvider(t, async (body, last) => {
+    const own = await answer?.(body, last);
+    if (own) return own;
+    if (last.includes('_output')) return {text: 'ran'};
+    const text = JSON.parse(last).content?.at(-1).text ?? '';
+    if (text.startsWith('hold')) return new Promise(r => held.push(() => r({text: `re:${text}`})));
+    if (text.startsWith('run ')) return {call: {name: 'exec_command', args: {cmd: text.slice(4), yield_time_ms: 5000}}};
+    if (text.startsWith('fail')) return {status: 400, message: 'bad thing'};
+    if (text.startsWith('long')) return {status: 400, message: 'x', code: 'context_length_exceeded'};
+    if (text.startsWith('401')) return {status: 401, message: 'no'};
+    return {text: `re:${text}`};
+  });
+  const home = codexHome(provider), server = await startServer(t, {provider, home});
+  const index = new SessionIndex(join(home, 'sessions.sqlite'));
+  const exec = new ExecBridge(server, {log: () => {}, launch: s => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp', SESSION: s.session}})});
+  const gateway = new McpGateway({connect: s => spawnMcp(process.execPath, [FAKE, s.node ?? 'pappai', ...(failures[s.node] ? [failures[s.node]] : [])])});
+  const events = [], leases = {}, expired = [];
+  const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}),
+    publish: (owner, name, data) => events.push({owner, name, ...data}),
+    readLease: async lease => { if (leases[lease] === 'gone') throw new MethodError('lease_revoked', 'gone'); if (leases[lease]) throw new MethodError('lease_suspended', 'suspended'); },
+    onExpired: () => expired.push(1), log: () => {}, ...options});
+  t.after(async () => { await sessions.stop(); await Promise.all([exec.stop(), gateway.stop()]); index.close(); });
+  const create = async (fields = {}) => (await sessions.create({lease: 'L', settings: {}, access: ACCESS, ...fields})).session;
+  const send = (session, input, rest = {}) => sessions.send(index.get(session), {input, access: ACCESS, ...rest});
+  const run = (session, input, rest = {}) => sessions.run(index.get(session), {input, access: ACCESS, ...rest});
+  const holding = async (n = 1) => { while (held.length < n) await sleep(5); };
+  const named = (name, session) => events.filter(e => e.name === name && (!session || e.session === session));
+  return {provider, home, server, index, sessions, events, named, leases, expired, held, holding, create, send, run, files: () => existsSync(join(home, 'codex', 'sessions')) ? readdirSync(join(home, 'codex', 'sessions'), {recursive: true}).filter(f => f.endsWith('.jsonl')).length : 0};
+}
+
+test('a session is made without a turn, survives a restart of Codex and runs commands in its environment', async t => {
+  const w = await world(t);
+  const s = await w.create({title: 'T', settings: {instructions: 'BE BRIEF', model: 'gpt-5.4', effort: 'high'}});
+  assert.deepEqual([w.index.get(s).title, w.index.get(s).turn, w.events], ['T', null, [{owner: null, name: 'sessions.changed', session: s, change: 'created'}]]);
+  const back = once(w.server, 'back');
+  process.kill(w.server.pid, 'SIGKILL');
+  await back;
+  const r = await w.run(s, 'run echo "[$SESSION]"');
+  assert.deepEqual([r.status, r.output], ['completed', 'ran']);
+  const [first, second] = w.provider.requests;
+  assert.ok(JSON.stringify(second.input.at(-1)).includes(`[${s}]`));
+  assert.ok(JSON.stringify(first.input).includes('BE BRIEF') && JSON.stringify(first.input).includes('pappai'));
+  assert.equal(first.reasoning.effort, 'high');
+  assert.equal(w.index.get(s).preview, 'run echo "[$SESSION]"');
+  assert.ok(w.index.get(s).state.usage.tokens > 0);
+});
+
+test('a message starts a turn, joins it or is refused, as its condition says', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  await assert.rejects(w.send(s, 'x', {turn: 'T0'}), {code: 'agent.turn_ended'});
+  const first = await w.send(s, 'hold');
+  assert.equal(first.started, true);
+  await w.holding();
+  assert.deepEqual(await w.send(s, 'more'), {turn: first.turn, started: false});
+  assert.deepEqual(await w.send(s, 'again', {turn: first.turn}), {turn: first.turn, started: false});
+  await assert.rejects(w.send(s, 'x', {turn: 'new'}), {code: 'agent.busy'});
+  await assert.rejects(w.send(s, 'x', {turn: 'T0'}), {code: 'agent.turn_ended'});
+  w.held[0]();
+  const {status, output} = await w.sessions.wait(s, first.turn);
+  assert.deepEqual([status, output], ['completed', 're:again']);
+  await assert.rejects(w.send(s, 'x', {turn: first.turn}), {code: 'agent.turn_ended'});
+  const next = await w.send(s, 'x', {turn: 'new'});
+  assert.ok(next.started && next.turn !== first.turn);
+  await w.sessions.wait(s, next.turn);
+  assert.match(JSON.stringify(w.provider.requests.at(-1).input), /more.*again/);
+});
+
+test('messages sent at the same moment make one turn', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  const sent = await Promise.all(['hold', 'b', 'c'].map(x => w.send(s, x)));
+  assert.deepEqual([new Set(sent.map(x => x.turn)).size, sent.filter(x => x.started).length], [1, 1]);
+  await w.holding(); w.held[0]();
+  await w.sessions.wait(s, sent[0].turn);
+  assert.equal(w.named('session.turn').filter(e => e.state === 'working').length, 1);
+});
+
+test('events tell the end once, after the history has everything', async t => {
+  const w = await world(t);
+  const s = await w.create({owner: 'P1'});
+  let atEnd;
+  const {turn} = await w.send(s, 'run sleep 0.4; echo hi');
+  const seen = new Promise(r => { const wait = setInterval(() => { if (w.named('session.turn.output').length) { clearInterval(wait); r(); } }, 1); });
+  await seen;
+  atEnd = (await w.server.rpc('thread/items/list', {threadId: s})).data.map(e => e.item.type);
+  assert.deepEqual(atEnd, ['userMessage', 'commandExecution', 'agentMessage']);
+  await sleep(300);
+  assert.deepEqual(w.named('session.turn').map(e => [e.owner, e.turn, e.state, e.status]), [['P1', turn, 'working', undefined], ['P1', turn, 'ended', 'completed']]);
+  assert.deepEqual(w.named('session.turn.output').map(e => [e.turn, e.status, e.output]), [[turn, 'completed', 'ran']]);
+  const order = w.events.map(e => e.name + (e.state ?? ''));
+  assert.deepEqual(order.slice(-3), ['session.changed', 'session.turnended', 'session.turn.output']);
+  const changes = w.named('session.changed').length;
+  assert.ok(changes >= 2 && changes <= 5, `${changes} changes`);
+});
+
+test('a restart of Codex in a turn fails it once and the next turn works', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  const {turn} = await w.send(s, 'hold');
+  await w.holding();
+  const waiting = w.sessions.wait(s, turn), back = once(w.server, 'back');
+  process.kill(w.server.pid, 'SIGKILL');
+  assert.deepEqual(await waiting, {turn, status: 'failed', error: 'the app restarted'});
+  await back;
+  assert.equal(w.named('session.turn').filter(e => e.state === 'ended').length, 1);
+  assert.ok(w.index.wasCut(s, turn));
+  assert.equal((await w.run(s, 'next')).output, 're:next');
+});
+
+test('turns that ran when the APP died are closed at its start', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  w.index.update(s, {turn: 'T1'});
+  w.sessions.recover();
+  assert.deepEqual(w.named('session.turn'), [{owner: null, name: 'session.turn', session: s, turn: 'T1', state: 'ended', status: 'failed', error: 'the app restarted'}]);
+  assert.deepEqual([w.index.get(s).turn, w.index.get(s).state.lastTurn], [null, 'T1']);
+});
+
+test('an interruption stops the command and leaves the session usable', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  await w.sessions.interrupt(w.index.get(s));
+  const {turn} = await w.send(s, 'run sleep 47');
+  while (!w.sessions.running(s).length) await sleep(5);
+  await w.sessions.interrupt(w.index.get(s));
+  assert.equal((await w.sessions.wait(s, turn)).status, 'interrupted');
+  assert.deepEqual(w.sessions.running(s), []);
+  assert.equal((await w.run(s, 'next')).output, 're:next');
+});
+
+test('a turn that failed says why; a sign-in that ended is reported', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  const failed = await w.run(s, 'fail');
+  assert.deepEqual([failed.status, failed.error, failed.output], ['failed', 'bad thing', undefined]);
+  assert.equal(w.expired.length, 0);
+  assert.equal((await w.run(s, '401')).status, 'failed');
+  assert.equal(w.expired.length, 1);
+});
+
+test('limits and leases refuse a message before Codex sees it', async t => {
+  const limits = {maxActiveTurns: 1};
+  const w = await world(t, {limits});
+  const a = await w.create(), b = await w.create({lease: 'K'});
+  const {turn} = await w.send(a, 'hold');
+  await assert.rejects(w.send(b, 'x'), {code: 'agent.busy'});
+  await assert.rejects(w.sessions.execute({input: 'x', lease: 'L', settings: {}, access: ACCESS}), {code: 'agent.busy'});
+  await w.holding(); w.held[0]();
+  await w.sessions.wait(a, turn);
+  w.leases.K = 'suspended';
+  await assert.rejects(w.send(b, 'x'), {code: 'lease_suspended'});
+  w.leases.K = 'gone';
+  await assert.rejects(w.send(b, 'x'), {code: 'lease_revoked'});
+  delete w.leases.K;
+  const before = w.provider.requests.length;
+  limits.maxSessionSize = 10;
+  await assert.rejects(w.send(a, 'x'), {code: 'agent.session_too_large'});
+  assert.equal(w.provider.requests.length, before);
+});
+
+test('MCP connections: a strict session is refused, another one names what is missing', async t => {
+  const w = await world(t, {failures: {B: 'pappai.permission_denied'}});
+  const access = {mcpLease: 'M', mcp: [{node: 'A'}, {node: 'B'}], pappai: true};
+  const error = await w.sessions.create({lease: 'L', settings: {}, access, strict: true}).catch(e => e);
+  assert.equal(error.code, 'mcp_unavailable');
+  assert.deepEqual(error.data.mcp.map(m => [m.node, m.code]), [['B', 'pappai.permission_denied']]);
+  assert.deepEqual([w.index.list({}).rows.length, w.files()], [0, 0]);
+  const made = await w.sessions.create({lease: 'L', settings: {}, access});
+  assert.deepEqual(made.mcp.map(m => [m.node, m.ok]), [['A', true], ['B', false]]);
+  await w.run(made.session, 'x', {access});
+  const names = () => w.provider.requests.at(-1).tools.map(x => x.name).filter(n => n?.startsWith('mcp__'));
+  assert.deepEqual(names().sort(), ['mcp__a', 'mcp__pappai']);
+  // Another list of connections from the next turn on; the names of the old ones stay.
+  await w.run(made.session, 'y', {access: {...access, mcpLease: 'M2', mcp: [{node: 'C'}, {node: 'A'}], pappai: false}});
+  assert.deepEqual(names().sort(), ['mcp__a', 'mcp__c']);
+});
+
+test('an idle session is put away and comes back', async t => {
+  const w = await world(t, {idleMs: 150});
+  const s = await w.create();
+  await w.run(s, 'a');
+  await sleep(500);
+  assert.equal(w.sessions.loaded, 0);
+  assert.equal((await w.run(s, 'run echo "[$SESSION]"')).status, 'completed');
+  const {turn} = await w.send(s, 'hold');
+  await w.holding(); await sleep(400);
+  assert.equal(w.sessions.loaded, 1);
+  w.held[0]();
+  assert.equal((await w.sessions.wait(s, turn)).status, 'completed');
+});
+
+test('a fork takes the history up to a turn, the lease and the owner', async t => {
+  const w = await world(t);
+  const s = await w.create({owner: 'P1', title: 'Old', settings: {instructions: 'FIRST RULE'}});
+  const one = await w.run(s, 'one');
+  await w.run(s, 'two');
+  const {session: f} = await w.sessions.fork(w.index.get(s), {turn: one.turn, title: 'New', settings: {instructions: 'SECOND RULE', effort: 'low'}, access: ACCESS});
+  const row = w.index.get(f);
+  assert.deepEqual([row.owner, row.lease, row.title, row.state.forkedFrom, row.settings.effort, row.state.lastTurn], ['P1', 'L', 'New', s, 'low', one.turn]);
+  assert.equal((await w.run(f, 'three')).output, 're:three');
+  const text = JSON.stringify(w.provider.requests.at(-1).input);
+  assert.ok(text.includes('FIRST RULE') && text.includes('SECOND RULE') && text.includes('re:one') && !text.includes('re:two'));
+  await assert.rejects(w.sessions.fork(w.index.get(s), {turn: 'nope', access: ACCESS}), {code: 'agent.turn_not_found'});
+  // Codex keeps the file of the source as long as the fork reads it.
+  await w.sessions.delete(w.index.get(s));
+  assert.equal(w.index.get(s), null);
+  assert.equal((await w.run(f, 'four')).output, 're:four');
+  await w.sessions.delete(w.index.get(f));
+  assert.equal(w.files(), 0);
+});
+
+test('deleting in a turn ends the turn and leaves nothing', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  const {turn} = await w.send(s, 'hold');
+  await w.holding();
+  const path = w.index.get(s).state.path;
+  assert.ok(existsSync(path));
+  await w.sessions.delete(w.index.get(s));
+  assert.deepEqual([w.index.get(s), existsSync(path), w.sessions.loaded], [null, false, 0]);
+  assert.deepEqual(w.events.slice(-3).map(e => [e.name, e.status ?? e.change]), [['session.turn', 'interrupted'], ['session.turn.output', 'interrupted'], ['sessions.changed', 'deleted']]);
+  assert.equal(w.events.at(-3).turn, turn);
+});
+
+test('one task leaves nothing behind and announces nothing', async t => {
+  const w = await world(t);
+  const files = w.files();
+  assert.deepEqual(await w.sessions.execute({input: 'q', lease: 'L', settings: {instructions: 'RULE'}, access: ACCESS}), {output: 're:q'});
+  assert.deepEqual([w.files(), w.index.list({}).rows.length, w.events, w.sessions.loaded], [files, 0, [], 0]);
+  const ran = await w.sessions.execute({input: 'run echo "[$SESSION]"', lease: 'L', settings: {}, access: ACCESS});
+  assert.equal(ran.output, 'ran');
+  await assert.rejects(w.sessions.execute({input: 'long', lease: 'L', settings: {}, access: ACCESS}), {code: 'agent.input_too_large'});
+  await assert.rejects(w.sessions.execute({input: 'fail', lease: 'L', settings: {}, access: ACCESS}), {code: 'agent.turn_failed', message: 'bad thing'});
+});
+
+test('a result schema reaches the model and the result is data', async t => {
+  const w = await world(t, {answer: body => body.text?.format ? {text: '{"n": 5}'} : null});
+  const resultSchema = {type: 'object', properties: {n: {type: 'integer'}}, required: ['n'], additionalProperties: false};
+  assert.deepEqual(await w.sessions.execute({input: 'q', lease: 'L', settings: {}, access: ACCESS, resultSchema}), {output: {n: 5}});
+  assert.deepEqual(w.provider.requests[0].text.format.schema, resultSchema);
+});
+
+test('a caller that leaves stops its task', async t => {
+  const w = await world(t);
+  const abort = new AbortController();
+  const task = w.sessions.execute({input: 'hold', lease: 'L', settings: {}, access: ACCESS, signal: abort.signal}).catch(e => e.code);
+  await w.holding();
+  abort.abort();
+  assert.equal(await task, 'agent.turn_failed');
+  assert.equal(w.sessions.loaded, 0);
+});
+
+test('a run gives the turn back after its time, and the turn goes on', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  const r = await w.run(s, 'hold', {timeoutMs: 100});
+  assert.equal(r.status, 'working');
+  await w.holding(); w.held[0]();
+  assert.equal((await w.sessions.wait(s, r.turn)).output, 're:hold');
+});
+
+test('a summary is written beside the session, also while a turn runs', async t => {
+  const w = await world(t, {answer: (_, last) => /Write a summary/.test(last) ? {text: 'SUMMARY'} : null});
+  const s = await w.create();
+  await w.run(s, 'one');
+  const {turn} = await w.send(s, 'hold');
+  await w.holding();
+  const events = w.events.length;
+  assert.equal(await w.sessions.handoff(w.index.get(s)), 'SUMMARY');
+  assert.match(JSON.stringify(w.provider.requests.at(-1).input), /re:one/);
+  assert.deepEqual([w.events.length, w.index.list({}).rows.length], [events, 1]);
+  w.held[0]();
+  await w.sessions.wait(s, turn);
+  assert.equal((await w.server.rpc('thread/items/list', {threadId: s})).data.length, 4);
+});
+
+test('the title and the model change without a turn', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  await w.sessions.rename(w.index.get(s), 'Name');
+  await w.sessions.set(w.index.get(s), {effort: 'low'});
+  assert.deepEqual([w.index.get(s).title, w.index.get(s).settings.effort], ['Name', 'low']);
+  assert.deepEqual(w.named('sessions.changed').map(e => e.change), ['created', 'updated', 'updated']);
+  await w.run(s, 'x');
+  assert.equal(w.provider.requests.at(-1).reasoning.effort, 'low');
+});

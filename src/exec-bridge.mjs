@@ -31,12 +31,13 @@ export class ExecBridge {
   }
 
   /**
-   * Prepares the environment of a session before its thread exists; bind(session) names it.
+   * Prepares the environment of a session before its thread exists; bind(session) names it. A thread remembers the key of
+   * its environment, so a session that is loaded again gives the key that it had.
    * @returns {Promise<{selection: {environmentId: string, cwd: string}, url: string, bind(session: string): void, ensure(): Promise<void>, busy(on: boolean): void, close(): void}>}
    */
-  async open({lease, cwd}) {
+  async open({lease, cwd, key = randomUUID()}) {
     await this.#listening;
-    const key = randomUUID(), token = randomBytes(32).toString('hex'), url = `ws://127.0.0.1:${this.#http.address().port}/${key}`;
+    const token = randomBytes(32).toString('hex'), url = `ws://127.0.0.1:${this.#http.address().port}/${key}`;
     const link = new Link({key, token, lease, launch: this.#launch, idleMs: this.#idleMs, log: this.#log});
     this.#links.set(key, link);
     let known = -1;
