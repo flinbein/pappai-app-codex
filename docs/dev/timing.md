@@ -31,6 +31,19 @@ Median / p95 of 5 calls. `send` answers when the turn has started. The first one
 | session.delete | 31.9 / 39.3 | 39.1 / 40.2 |
 | session.send, long session after a restart (once) | 194.9 | |
 
+## On a server
+
+A probe on a small server on 2026-12-26 with a real sign-in, one short session, median / p95 of 30 calls:
+
+| Method | Main | Profile |
+|---|---:|---:|
+| agent.config.get (base) | 14.1 / 31.3 | 16.1 / 42.7 |
+| session.list | 15.5 / 22.2 | 36.0 / 159.2 |
+| session.get | 14.1 / 23.6 | 31.9 / 54.3 |
+| session.history, end | 48.3 / 150.8 | 43.5 / 115.5 |
+
+Measured once, through the profile: a fork took 1.4 s, a deletion 0.4 s, `agent.execute` with a one-word answer 3.5 s and a handoff 12 s.
+
 ## Limits
 
 The test fails when the median of a read is over the base + 100 ms, or `create` or `send` takes over a second. With a `thread/resume` put before the read, on purpose, the history took 330 ms, so the limit catches a read that loads the session. In pappai v1 such a read took 5.7 s, because it started an app-server, and 23.6 ms once it did not.

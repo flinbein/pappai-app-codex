@@ -96,6 +96,7 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 - **Whoever may call the sessions of an APP uses the rights of every lease in them**, because a message is carried out with the lease of its session. Give different callers different profiles.
 - **Whoever may call a profile uses its MCP connections.** The lease of the caller does not limit them.
+- **Whoever may call `agent.status`, also of a profile, sees the e-mail address and the plan of the account.**
 - The owner of the main APP can read and continue the sessions of all its profiles.
 - The agent cannot read the sign-in, the history of other sessions or the files of the APP. It has a network only if the lease has one.
 
@@ -120,6 +121,7 @@ So keep one `AGENTS.md`, a `CLAUDE.md` with the line `@AGENTS.md` for Claude, an
 - Terminals (`agent.setup`, `agent.console`) and image generation are planned.
 - Sub-agents, plugins and the connectors of ChatGPT are off.
 - When the APP restarts, a running turn ends as `failed` with `the app restarted`. The session goes on with the next message.
+- Codex keeps a `.codex` folder in the `HOME` of the lease. It is gone with the sandbox unless the lease opens that folder for writing.
 - A deleted session that was forked leaves its file in the private folder until the last fork is deleted.
 
 ## Develop
