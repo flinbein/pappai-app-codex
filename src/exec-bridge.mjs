@@ -55,8 +55,18 @@ export class ExecBridge {
       ensure: async () => {
         // Codex comes back to a lost process once. The new one does not know it, and then Codex gives up for good.
         if (link.lost) known = -1;
-        await register();
-        await link.wake();
+        for (let tries = 1; ; tries++) {
+          await register();
+          await link.wake();
+          // The process has answered, but Codex may not have read it yet. This call waits for that.
+          try { await this.#server.rpc('environment/info', {environmentId: key}); return; } catch (e) {
+            if (e.code !== 'agent.provider_error') throw e;
+            if (tries === 5) throw new MethodError('agent.environment_failed', `The sandbox of the session does not answer: ${e.message}`);
+            // The process has just died, and nobody here has noticed yet.
+            await new Promise(r => setTimeout(r, 100));
+            known = -1;
+          }
+        }
       },
       busy: on => link.busy(on),
       close: () => { this.#links.delete(key); link.close(); },

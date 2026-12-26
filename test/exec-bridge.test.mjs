@@ -6,7 +6,13 @@ import { ExecBridge, launchInLease } from '../src/exec-bridge.mjs';
 import { codexBinary } from '../src/server.mjs';
 import { fakeProvider, once, startServer } from './helpers.mjs';
 
-const execServers = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).filter(d => { try { return readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0')[1] === 'exec-server' && !readFileSync(`/proc/${d}/stat`, 'utf8').includes(') Z'); } catch { return false; } }).map(Number);
+// Only the processes of this file: the others run beside it.
+const execServers = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).filter(d => {
+  try {
+    const [state, parent] = readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' ');
+    return state !== 'Z' && Number(parent) === process.pid && readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0')[1] === 'exec-server';
+  } catch { return false; }
+}).map(Number);
 const until = async (fn, ms = 5000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 20))) if (await fn()) return true; return false; };
 
 async function world(t, options = {}) {
@@ -112,4 +118,17 @@ test('a sandbox that cannot start refuses the turn, however soon it is asked', a
     await assert.rejects(s.env.ensure(), {code: 'agent.environment_failed', message: /pappai\.permission_denied/}, `${ms} ms`);
     s.env.close();
   }
+});
+
+test('a turn waits until Codex itself has the environment', async t => {
+  const provider = await fakeProvider(t), server = await startServer(t, {provider});
+  // The process says something at once, and its answer to Codex comes later.
+  const slow = `const c = require('child_process').spawn(process.argv[1], ['exec-server', '--listen', 'stdio'], {stdio: ['pipe', 'pipe', 'inherit']});
+    console.log('{"method":"early","params":{}}'); process.stdin.pipe(c.stdin); c.stdout.on('data', d => setTimeout(() => process.stdout.write(d), 300)); process.on('SIGTERM', () => { c.kill(); process.exit(); });`;
+  const exec = new ExecBridge(server, {log: () => {}, launch: () => ({command: process.execPath, args: ['-e', slow, codexBinary()], env: {PATH: process.env.PATH, HOME: '/tmp'}})});
+  t.after(() => exec.stop());
+  const env = await exec.open({lease: 'L', cwd: '/tmp'});
+  env.bind('s');
+  await env.ensure();
+  assert.equal((await server.rpc('environment/status', {environmentId: env.selection.environmentId})).status, 'ready');
 });
