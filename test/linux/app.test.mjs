@@ -143,3 +143,32 @@ test('one task, with a lease and without', async t => {
   assert.equal(readFileSync(join(c.project, 'where.txt'), 'utf8').trim(), c.project);
   assert.deepEqual((await w.own(main, 'agent.session.list')).sessions, []);
 });
+
+test('a lease that goes stops one task too, and one without processes is refused', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id), d = await w.caller('d', p.id, {lease: {exec: false}});
+  const task = c.raw('agent.execute', {input: 'run touch started; sleep 60', lease: c.lease, settings: {cwd: c.project}});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(c.lease, '$.node.delete');
+  assert.equal((await task).error?.code, 'lease_revoked');
+  const session = await d.create();
+  assert.equal((await d.raw('agent.session.run', {session, input: 'run id'})).error?.code, 'agent.environment_failed');
+});
+
+test('a switch of the account answers the callers of a profile', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  const session = await c.create(), run = c.raw('agent.session.run', {session, input: 'run touch started; sleep 60'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(main, 'agent.config.set', {config: {account: {lease: p.lease}}});
+  assert.deepEqual([(await run).result?.status, (await run).result?.error], ['failed', 'the app restarted']);
+  await until('the end', () => c.events('agent.session.turn').some(e => e.data.state === 'ended'));
+});
+
+test('an agent of the main APP cannot name the lease of somebody else', async t => {
+  const w = await world(t), main = await w.main(), victim = await w.caller('victim', main);
+  const rights = [{node: main, methods: ['account.**', 'agent.**']}];
+  const c = await w.caller('c', main, {rights, lease: {rpc: rights}});
+  const session = await c.create();
+  await c.run(session, `run pappai call ${main} account.session.create '{"userLease": "${victim.lease}"}' 2>&1`);
+  assert.match(w.printed(), /permission_denied/);
+  assert.ok(!/session\\*":/.test(w.printed()), w.printed());
+});

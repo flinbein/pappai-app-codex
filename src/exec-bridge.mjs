@@ -67,7 +67,7 @@ export class ExecBridge {
 }
 
 class Link {
-  #o; #session = Promise.withResolvers(); #ws = null; #child = null; #early = []; #asleep = false; #closed = false; #busy = false; #timer; #waiting = []; #failure = null;
+  #o; #session = Promise.withResolvers(); #ws = null; #child = null; #early = []; #asleep = false; #closed = false; #busy = false; #timer; #waiting = []; #ready = false;
   constructor(options) { this.#o = options; this.token = options.token; }
 
   bind(session) { this.#session.resolve(session); this.#touch(); }
@@ -94,10 +94,11 @@ class Link {
     if (this.#ws !== ws || this.#child || this.#closed) return;
     const {command, args, env} = this.#o.launch({lease: this.#o.lease, session});
     const child = this.#child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe'], ...(env ? {env} : {})});
+    this.#ready = false;
     let errors = '';
     child.stderr.on('data', d => { errors = (errors + d).slice(-4096); });
     child.stdin.on('error', () => {});
-    readLines(child.stdout, line => { if (this.#child === child) { ws.send(line); this.#settle(null); } });
+    readLines(child.stdout, line => { if (this.#child === child) { this.#ready = true; ws.send(line); this.#settle(null); } });
     const ended = reason => {
       if (this.#child !== child) return;
       this.#child = null;
@@ -119,7 +120,8 @@ class Link {
   wake(timeoutMs = 20_000) {
     this.#asleep = false;
     this.#touch();
-    if (this.#child && this.#ws) return Promise.resolve();
+    // A process that has said nothing yet may be about to fail, and Codex would run the turn without it.
+    if (this.#child && this.#ws && this.#ready) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.#settle(new MethodError('agent.environment_failed', 'The sandbox of the session does not answer')), timeoutMs);
       const done = fn => v => { clearTimeout(timer); fn(v); };

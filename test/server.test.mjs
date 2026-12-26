@@ -26,6 +26,8 @@ test('a server that dies fails the open requests and comes back', async t => {
   const pending = server.rpc('mock/none', {}, {timeoutMs: 5000}).catch(e => e);
   await pending;
   const {thread} = await server.rpc('thread/start', {cwd: server.emptyDir, environments: []});
+  // As a session does: with its name Codex writes the thread down.
+  await server.rpc('thread/name/set', {threadId: thread.id, name: '-'});
   await server.rpc('turn/start', {threadId: thread.id, input: [{type: 'text', text: 'hang'}]});
   const first = server.pid;
   process.kill(first, 'SIGKILL');

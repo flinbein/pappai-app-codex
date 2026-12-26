@@ -156,7 +156,12 @@ test('a read starts nothing', async t => {
   const back = once(w.server, 'back');
   process.kill(w.server.pid, 'SIGKILL');
   await back;
-  const children = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).filter(d => { try { return !readFileSync(`/proc/${d}/stat`, 'utf8').includes(') Z'); } catch { return false; } }).sort().join();
+  // Only what comes from this file: other tests run beside it.
+  const children = () => {
+    const parents = new Map(readdirSync('/proc').filter(d => /^\d+$/.test(d)).map(d => { try { const [state, parent] = readFileSync(`/proc/${d}/stat`, 'utf8').split(') ')[1].split(' '); return state === 'Z' ? [] : [Number(d), Number(parent)]; } catch { return []; } }));
+    const own = pid => { for (let p = pid; p; p = parents.get(p)) if (p === process.pid) return true; return false; };
+    return [...parents.keys()].filter(p => p && own(p)).sort().join();
+  };
   const before = children(), pid = w.server.pid;
   w.read.list({direct: true}); w.read.get(w.row(id));
   assert.equal((await w.read.history(w.row(id), {})).items.length, 2);

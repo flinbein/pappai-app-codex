@@ -40,6 +40,6 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
   return {
     server, account, index, sessions, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
-    async stop() { await sessions.stop(); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
+    async stop(options) { await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };
 }

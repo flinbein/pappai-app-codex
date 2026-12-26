@@ -61,10 +61,10 @@ export async function world(t, {answer} = {}) {
     return {id, lease, warnings: set.warnings};
   };
   /** Somebody with a folder who lends it to an APP. */
-  const caller = async (name, app, {network = false, lease = {}} = {}) => {
+  const caller = async (name, app, {network = false, rights = [], lease = {}} = {}) => {
     const project = join(dir, name);
     mkdirSync(project);
-    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: 'agent.**', events: 'agent.**', lease: true}, ...(network ? [{network: true}] : [])], files: {open: [], keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
+    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: 'agent.**', events: 'agent.**', lease: true}, ...(network ? [{network: true}] : []), ...rights], files: {open: [], keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
     const c = w.open(id);
     const {id: leaseId} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true, ...lease}));
     must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));

@@ -10,7 +10,7 @@ The package needs Node 26.4 or later inside pappai. Install it once in a folder 
 npm install --prefix /workspace/pkgs @flinbein/pappai-app-codex
 ```
 
-Create an APP that can read this folder. **Give it a private folder as `HOME`**, which no other node opens: the sign-in and the history of the sessions are kept there, in `.pappai-codex/NODE_ID`. For example, with the file keys `code` (`/pkgs`, `R`) and `home` (a folder of its own, `RW`):
+Create an APP that can read this folder. Its team, and every team above, must open the folders and allow the permissions below: a new team opens nothing and allows nothing. **Give the APP a private folder as `HOME`**, which no other node opens: the sign-in and the history of the sessions are kept there, in `.pappai-codex/NODE_ID`. For example, with the file keys `code` (`/pkgs`, `R`) and `home` (a folder of its own, `RW`):
 
 ```json
 {"vars": {"HOME": [{"$key": "home"}]}}

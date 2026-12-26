@@ -306,3 +306,86 @@ test('the title and the model change without a turn', async t => {
   await w.run(s, 'x');
   assert.equal(w.provider.requests.at(-1).reasoning.effort, 'low');
 });
+
+// ---- What happens at the same moment
+
+test('a switch of the account ends the turns and answers everybody', async t => {
+  const w = await world(t);
+  const s = await w.create(), {turn} = await w.send(s, 'hold');
+  await w.holding();
+  const run = w.sessions.wait(s, turn), task = w.sessions.execute({input: 'hold', settings: {}, access: ACCESS});
+  task.catch(() => {});
+  await w.holding(2);
+  await w.sessions.stop({finish: true});
+  assert.deepEqual(await run, {turn, status: 'failed', error: 'the app restarted'});
+  await assert.rejects(task, {code: 'agent.turn_failed'});
+  assert.deepEqual([w.named('session.turn', s).filter(e => e.state === 'ended').length, w.index.get(s).turn], [1, null]);
+  await assert.rejects(w.send(s, 'x'), {code: 'account_unavailable'});
+});
+
+test('a stopped APP leaves its turns for the next start, which announces their end', async t => {
+  const w = await world(t);
+  const s = await w.create(), {turn} = await w.send(s, 'hold');
+  await w.holding();
+  await w.sessions.stop();
+  assert.deepEqual([w.index.get(s).turn, w.named('session.turn', s).filter(e => e.state === 'ended')], [turn, []]);
+});
+
+test('a lease that is closed or suspended stops a task without a session', async t => {
+  const w = await world(t);
+  for (const [name, code] of [['leaseClosed', 'lease_revoked'], ['leaseSuspended', 'lease_suspended']]) {
+    const n = w.held.length, task = w.sessions.execute({input: 'hold', lease: 'L', settings: {}, access: ACCESS});
+    task.catch(() => {});
+    const other = w.sessions.execute({input: 'hold other', lease: 'L2', settings: {}, access: ACCESS});
+    await w.holding(n + 2);
+    await w.sessions[name]('L');
+    await assert.rejects(task, {code}, name);
+    w.held.forEach(go => go());
+    assert.deepEqual(await other, {output: 're:hold other'});
+  }
+  assert.equal(w.sessions.loaded, 0);
+});
+
+test('a turn that is just starting can be stopped', async t => {
+  const w = await world(t);
+  const s = await w.create();
+  for (const stop of [() => w.sessions.interrupt({session: s}), () => w.sessions.leaseSuspended('L')]) for (const ms of [0, 5, 20]) {
+    const sent = w.send(s, 'hold');
+    await sleep(ms);
+    await stop();
+    const {turn} = await sent;
+    const ended = await Promise.race([w.sessions.wait(s, turn), sleep(1500).then(() => ({status: 'still working'}))]);
+    assert.equal(ended.status, 'interrupted', `${ms} ms`);
+  }
+  assert.equal((await w.run(s, 'x')).output, 're:x');
+});
+
+test('a session whose lease is closed while it is made does not stay', async t => {
+  const w = await world(t);
+  const rpc = w.server.rpc.bind(w.server);
+  const closing = method => { w.leases.L = undefined; w.server.rpc = async (m, p) => { const r = await rpc(m, p); if (m === method) w.leases.L = 'gone'; return r; }; };
+  const source = await w.create();
+  closing('thread/start');
+  await assert.rejects(w.create(), {code: 'lease_revoked'});
+  closing('thread/fork');
+  await assert.rejects(w.sessions.fork(w.index.get(source), {access: ACCESS}), {code: 'lease_revoked'});
+  assert.deepEqual([w.index.list({}).rows.map(r => r.session), w.sessions.loaded], [[source], 1]);
+});
+
+test('a fork without a finished turn has the instructions', async t => {
+  const w = await world(t);
+  const s = await w.create({settings: {instructions: 'MARK_ONE'}});
+  const seen = async (settings = {}) => { const {session} = await w.sessions.fork(w.index.get(s), {access: ACCESS, settings}); await w.run(session, 'x'); return JSON.stringify(w.provider.requests.at(-1).input); };
+  const empty = await seen({instructions: 'MARK_TWO'});
+  assert.ok(empty.includes('You work in pappai') && empty.includes('MARK_ONE'));
+  assert.equal(empty.split('MARK_TWO').length, 2);
+  await w.send(s, 'hold');
+  await w.holding();
+  assert.ok((await seen()).includes('MARK_ONE'));
+});
+
+test('a task without a lease is not told of tools that it does not have', async t => {
+  const w = await world(t);
+  await w.sessions.execute({input: 'x', settings: {}, access: {...ACCESS, pappai: true}});
+  assert.ok(!JSON.stringify(w.provider.requests.at(-1).input).includes('`pappai` tools'));
+});

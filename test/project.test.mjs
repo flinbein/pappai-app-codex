@@ -43,7 +43,8 @@ test('the model gets the instructions and every skill once, also after a restart
   const back = once(w.server, 'back');
   process.kill(w.server.pid, 'SIGKILL');
   await back;
-  assert.equal((await w.run(session, 'read the skill')).output, 'read');
+  const read = await w.run(session, 'read the skill');
+  assert.equal(read.output, 'read', JSON.stringify([read, w.provider.requests.at(-1).input.at(-1)]));
   assert.ok(JSON.stringify(w.provider.requests.at(-1).input.at(-1)).includes('BODY_M_CLAUDE_B'));
   const {session: fork} = await w.sessions.fork(w.index.get(session), {access: ACCESS});
   await w.run(fork);

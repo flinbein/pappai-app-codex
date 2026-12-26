@@ -91,3 +91,13 @@ test('the process gets the lease and the program, not the folders of this APP', 
   const {command, args} = launchInLease({lease: 'LEASE', session: 'S', binary: '/app/x/bin/codex'});
   assert.deepEqual([command, ...args], ['pappai', '--as', 'LEASE', '--tag', 'session=S', 'run', '--rpc', '--forward-holder', '/app/x/bin:/run/codex:ro', '/run/codex/codex', 'exec-server', '--listen', 'stdio']);
 });
+
+test('a sandbox that cannot start refuses the turn, however soon it is asked', async t => {
+  const w = await world(t, {launch: () => ({command: '/bin/sh', args: ['-c', 'sleep 0.15; echo \'{"code":"pappai.permission_denied"}\' >&2; exit 1'], env: {}})});
+  for (const ms of [0, 60, 120, 300]) {
+    const s = await w.start();
+    await new Promise(r => setTimeout(r, ms));
+    await assert.rejects(s.env.ensure(), {code: 'agent.environment_failed', message: /pappai\.permission_denied/}, `${ms} ms`);
+    s.env.close();
+  }
+});
