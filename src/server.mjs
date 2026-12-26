@@ -96,7 +96,8 @@ export class AppServer extends EventEmitter {
     const p = this.#pending.get(m.id);
     if (!p) return;
     this.#pending.delete(m.id);
-    if (m.error) p.reject(new MethodError('agent.provider_error', redact(m.error.message))); else p.resolve(m.result);
+    // Codex has no code of its own for it.
+    if (m.error) p.reject(new MethodError(/^Input exceeds the maximum length/.test(m.error.message) ? 'agent.input_too_large' : 'agent.provider_error', redact(m.error.message))); else p.resolve(m.result);
   }
 
   /** Answers for the requests of the server by method, such as item/tool/call. */

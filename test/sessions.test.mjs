@@ -389,3 +389,9 @@ test('a task without a lease is not told of tools that it does not have', async 
   await w.sessions.execute({input: 'x', settings: {}, access: {...ACCESS, pappai: true}});
   assert.ok(!JSON.stringify(w.provider.requests.at(-1).input).includes('`pappai` tools'));
 });
+
+test('an input that Codex does not take is named', async t => {
+  const w = await world(t), a = await w.create();
+  await assert.rejects(w.send(a, 'x'.repeat(2 ** 20 + 1)), {code: 'agent.input_too_large'});
+  await w.send(a, 'x'.repeat(2 ** 20));
+});
