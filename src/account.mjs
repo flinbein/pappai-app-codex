@@ -12,11 +12,11 @@ export class Account {
     server.on('account/login/completed', async ({success}) => {
       if (success) this.#expired = false;
       const status = await this.status().catch(() => ({state: 'error'}));
-      this.#changed(success ? status : {...status, error: 'The sign-in failed or ran out of time'});
+      this.#changed(success ? status : {...status, error: 'The sign-in failed or ran out of time'}, {signedIn: success});
     });
   }
   onChange(listener) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
-  #changed(status) { for (const l of this.#listeners) l(status); }
+  #changed(status, news = {}) { for (const l of this.#listeners) l(status, news); }
 
   /** A turn was refused because the sign-in is not valid any more. */
   expired() {

@@ -89,6 +89,7 @@ test('names stay the same for a session that is loaded again', async t => {
 test('the servers are reached through the leases', () => {
   assert.deepEqual(serverCommands({lease: 'L', mcpLease: 'M'}, {node: 'A', tools: {allow: ['x']}}), ['--as', 'M', 'call', 'A', 'mcp.use', '{"tools":{"allow":["x"]}}', '--stdin', '--stdout']);
   assert.deepEqual(serverCommands({lease: 'L', mcpLease: 'M'}, {node: 'A'}), ['--as', 'M', 'call', 'A', 'mcp.use', '{}', '--stdin', '--stdout']);
+  assert.deepEqual(serverCommands({lease: 'L', mcpLease: null}, {node: 'A'}), ['call', 'A', 'mcp.use', '{}', '--stdin', '--stdout']);
   const own = serverCommands({lease: 'L', mcpLease: 'M'}, {pappai: true}, 'S');
   assert.deepEqual(own.slice(0, 6), ['--as', 'L', '--tag', 'session=S', 'mcp', '--tools']);
   assert.ok(!/exec|subscribe/.test(own[6]) && own[6].includes('pappai_call'));

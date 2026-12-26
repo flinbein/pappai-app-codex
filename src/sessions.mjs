@@ -154,6 +154,7 @@ export class Sessions {
 
   async #load(row, access) {
     let live = this.#live.get(row.session);
+    if (!isDeepStrictEqual(row.state.access, access)) { row = {...row, state: {...row.state, access}}; this.#o.index.update(row.session, {state: row.state}); }
     // Other connections since the last turn: they count from the next one.
     if (live && !live.turn && !isDeepStrictEqual(live.access, access)) { await this.#unload(live); live = null; }
     if (!live) {
@@ -215,7 +216,7 @@ export class Sessions {
       session = thread.id;
       // Without a name Codex writes the thread only with its first turn, and a restart would lose the session.
       await this.#o.server.rpc('thread/name/set', {threadId: session, name: title || '-'});
-      this.#o.index.add({session, owner, lease, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden}});
+      this.#o.index.add({session, owner, lease, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
       this.#adopt(live, session);
       this.#publish(live, 'sessions.changed', {change: 'created'});
       return {session, mcp, ...(warnings.length ? {warnings} : {})};
@@ -307,7 +308,7 @@ export class Sessions {
       if (settings.instructions) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
       const lastTurn = turn ?? row.state.lastTurn;
       this.#o.index.add({session: fork, owner: row.owner, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: row.preview, settings: merged,
-        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, forkedFrom: session, ...(lastTurn ? {lastTurn} : {})}});
+        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, access, forkedFrom: session, ...(lastTurn ? {lastTurn} : {})}});
       this.#adopt(live, fork);
       this.#publish(live, 'sessions.changed', {change: 'created'});
       return {session: fork, mcp};

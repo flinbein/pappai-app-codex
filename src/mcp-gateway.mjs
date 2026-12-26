@@ -10,9 +10,10 @@ const PAPPAI_TOOLS = ['me', 'discover', 'help', 'call', 'stream_open', 'stream_r
 const PROBE_MS = 10_000, BODY_LIMIT = 64 * 1024 * 1024;
 const INITIALIZE = {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'pappai', version: '1'}};
 
-/** The arguments of `pappai` for one server: {node, tools?} is an MCP connection, {pappai: true} the tools of pappai. */
+/** The arguments of `pappai` for one server: {node, tools?} is an MCP connection, {pappai: true} the tools of pappai.
+ *  Without mcpLease the connections are this APP's own. */
 export function serverCommands({lease, mcpLease}, server, session) {
-  return server.node ? ['--as', mcpLease, 'call', server.node, 'mcp.use', JSON.stringify(server.tools ? {tools: server.tools} : {}), '--stdin', '--stdout']
+  return server.node ? [...(mcpLease ? ['--as', mcpLease] : []), 'call', server.node, 'mcp.use', JSON.stringify(server.tools ? {tools: server.tools} : {}), '--stdin', '--stdout']
     : ['--as', lease, '--tag', `session=${session}`, 'mcp', '--tools', PAPPAI_TOOLS];
 }
 const hint = (node, {code, message}) => code === 'pappai.permission_denied' ? `Give this APP the permission ${JSON.stringify({node, methods: 'mcp.use'})}` : message ?? code;

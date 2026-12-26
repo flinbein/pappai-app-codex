@@ -1,0 +1,145 @@
+// Runs inside the controller's test image (see run.sh): the packages as installed, in the real sandboxes.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PKGS, sleep, test, until, world } from './codex-world.ts';
+
+test('MAIN, a profile and a caller: a session from its start to its end', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main);
+  assert.deepEqual(p.warnings, []);
+  const status = await w.own(p.id, 'agent.status');
+  assert.deepEqual([status.provider.name, status.account.mode, status.account.state], ['codex', 'lease', 'ok']);
+  const c = await w.caller('c', p.id);
+  const session = await c.create({title: 'Work'});
+  const {turn, started} = await c.call('agent.session.send', {session, input: 'run echo hello > out.txt; pwd; pappai me'});
+  assert.equal(started, true);
+  const end = await until('the result', () => c.events('agent.session.turn.output')[0]);
+  assert.deepEqual(end.data, {session, turn, status: 'completed', output: 'ran'});
+  assert.equal(readFileSync(join(c.project, 'out.txt'), 'utf8'), 'hello\n');
+  assert.ok(w.printed().includes(c.project) && w.printed().includes(session) && w.printed().includes(c.lease), w.printed());
+  const {items, turns} = await c.call('agent.session.history', {session});
+  assert.deepEqual(items.map(i => [i.kind, i.role ?? i.name, i.text]), [['message', 'user', 'run echo hello > out.txt; pwd; pappai me'], ['tool', 'exec_command', undefined], ['message', 'assistant', 'ran']]);
+  assert.equal(turns[turn].status, 'completed');
+  assert.equal((await c.call('agent.session.turn.get', {session, turn})).output, 'ran');
+  assert.equal((await c.call('agent.session.list')).sessions[0].title, 'Work');
+  assert.equal((await w.own(main, 'agent.session.get', {session})).owner, p.lease);
+  await c.call('agent.session.delete', {session});
+  assert.equal((await c.raw('agent.session.get', {session})).error.code, 'agent.session_not_found');
+  await until('the news', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
+});
+
+test('the agent sees the folder of its lease and nothing of the APP', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id), secret = join(w.dir, 'main', '.pappai-codex', main, 'codex', 'config.toml');
+  // Links that lead to the files of the main APP: they must open nothing.
+  symlinkSync(secret, join(c.project, 'AGENTS.md'));
+  mkdirSync(join(c.project, '.agents/skills/x'), {recursive: true}); symlinkSync(secret, join(c.project, '.agents/skills/x/SKILL.md'));
+  mkdirSync(join(c.project, '.claude/skills/y'), {recursive: true}); symlinkSync(secret, join(c.project, '.claude/skills/y/SKILL.md'));
+  mkdirSync(join(c.project, '.claude/skills/z'), {recursive: true}); writeFileSync(join(c.project, '.claude/skills/z/SKILL.md'), '---\nname: z\ndescription: MARK_Z\n---\n');
+  writeFileSync(join(c.project, 'CLAUDE.md'), 'MARK_CLAUDE');
+  const session = await c.create();
+  await c.run(session, `run cat ${secret}; ls -a ${w.dir}/main /workspace; ls /run/codex; env; cat /proc/net/dev; ls /run/pappai`);
+  const out = w.printed();
+  assert.ok(!out.includes('model_provider') && out.includes('codex'), out);
+  assert.ok(!/main\\n|pkgs/.test(out), out);
+  assert.ok(!/CODEX_HOME|CODEX_EXEC|PAPPAI_APP/.test(out), out);
+  assert.ok(!/eth0/.test(out), out);
+  const all = JSON.stringify(w.provider.requests);
+  assert.ok(all.includes('MARK_Z') && !all.includes('model_providers.stub'));
+  assert.ok(!existsSync(join(c.project, '.codex')));
+});
+
+test('with a network the ports of the main APP answer nobody without the token', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main, {network: true});
+  const session = await c.create();
+  await c.run(session, 'run echo ready');
+  const listening = () => readFileSync('/proc/net/tcp', 'utf8').split('\n').slice(1).map(l => l.trim().split(/\s+/)).filter(f => f[3] === '0A' && f[1].startsWith('0100007F')).map(f => parseInt(f[1].split(':')[1], 16));
+  const ports = listening().filter(p => !w.provider.url.includes(`:${p}/`));
+  assert.ok(ports.length >= 2, `${ports}`);
+  await c.run(session, `run for p in ${ports.join(' ')}; do echo "$p $(wget -S -O - --post-data '{}' http://127.0.0.1:$p/ 2>&1 | grep -o 'HTTP/1.1 [0-9]*' | head -1)"; done`);
+  const answers = w.printed();
+  for (const port of ports) assert.match(answers, new RegExp(`${port} HTTP/1.1 (401|404)`), answers);
+});
+
+test('a profile neither reads the sessions of another one nor hears of them', async t => {
+  const w = await world(t), main = await w.main(), [a, b] = [await w.profile('a', main), await w.profile('b', main)], ca = await w.caller('ca', a.id), cb = await w.caller('cb', b.id);
+  const session = await ca.create();
+  await ca.run(session, 'hello');
+  await until('events of a', () => ca.events('agent.session.turn.output').length);
+  for (const [method, input] of [['get'], ['history'], ['send', {input: 'x'}], ['delete'], ['interrupt'], ['fork']]) assert.equal((await cb.raw(`agent.session.${method}`, {session, ...input})).error?.code, 'agent.session_not_found', method);
+  assert.deepEqual(await cb.call('agent.session.list'), {sessions: []});
+  await sleep(300);
+  assert.deepEqual(cb.events().filter(e => e.name !== 'agent.status.changed'), []);
+  // The lease of one caller is nothing to another one.
+  assert.equal((await cb.raw('agent.session.create', {lease: ca.lease})).error.code, 'permission_denied');
+});
+
+test('closing the lease in a turn ends the turn and deletes the session', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  const session = await c.create();
+  await c.call('agent.session.send', {session, input: 'run touch started; sleep 60; touch late'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(c.lease, '$.node.delete');
+  await until('the end', () => c.events('agent.session.turn').some(e => e.data.state === 'ended'));
+  await until('the deletion', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
+  assert.deepEqual((await w.own(main, 'agent.session.list')).sessions, []);
+  assert.ok(!existsSync(join(c.project, 'late')));
+});
+
+test('a suspended lease stops the work and keeps the session', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main);
+  const session = await c.create();
+  await c.run(session, 'one');
+  await w.own(c.lease, '$.lifecycle.stop');
+  assert.equal((await c.raw('agent.session.send', {session, input: 'x'})).error.code, 'lease_suspended');
+  assert.equal((await c.call('agent.session.history', {session})).items.length, 2);
+  await w.own(c.lease, '$.lifecycle.start');
+  assert.equal((await c.run(session, 'run echo again')).output, 'ran');
+});
+
+test('sessions outlive a restart of the APP; those of a lease that went meanwhile do not', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id), d = await w.caller('d', p.id);
+  const [kept, gone] = [await c.create(), await d.create()];
+  await c.run(kept, 'one');
+  const {turn} = await c.call('agent.session.send', {session: kept, input: 'run touch started; sleep 60'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(main, '$.lifecycle.stop');
+  assert.equal((await w.own(p.id, 'agent.status')).account.state, 'main_unreachable');
+  assert.equal((await c.raw('agent.session.list')).error.code, 'account_unavailable');
+  await w.own(d.lease, '$.node.delete');
+  await w.own(main, '$.lifecycle.start');
+  await until('the account', async () => (await w.own(p.id, 'agent.status')).account.state === 'ok');
+  const cut = await c.call('agent.session.turn.get', {session: kept, turn});
+  assert.deepEqual([cut.state, cut.status], ['ended', 'failed']);
+  assert.equal((await c.run(kept, 'run echo again')).output, 'ran');
+  await until('the sweep', async () => !(await w.own(main, 'agent.session.list')).sessions.some(s => s.session === gone));
+  await until('events again', () => c.events('agent.session.turn.output').some(e => e.data.output === 'ran'));
+});
+
+test('the MCP connections of a profile work without a permission of the caller', async t => {
+  const w = await world(t), main = await w.main();
+  const mcp = await w.app({handlers: {use: {run: {command: '/usr/local/bin/node', args: [`${PKGS}/tests/fake-mcp.mjs`, 'Tracker']}, timeoutMs: null}},
+    features: {'mcp.use': {type: 'method', handler: 'use', description: 'x', streams: {stdin: 'required', stdout: 'required'}, timeoutMs: null, schema: {input: {type: 'object', properties: {tools: {type: 'object'}}}}}}},
+    {permissions: [], files: {open: [], keys: {code: {origin: '~', key: 'workspace', path: '/pkgs', access: 'R'}}}});
+  const p = await w.profile('p', main, {permissions: [{node: mcp, methods: 'mcp.use'}], mcp: [{node: mcp, tools: {readOnly: true}}]});
+  assert.deepEqual(p.warnings, []);
+  const c = await w.caller('c', p.id);
+  const session = await c.create({strict: true});
+  await c.run(session, 'tool mcp__tracker');
+  assert.match(w.printed(), /Tracker 1/);
+  const denied = await w.profile('q', main, {mcp: [{node: mcp}]}), d = await w.caller('d', denied.id);
+  assert.deepEqual(denied.warnings.map(x => [x.field, x.code]), [['/mcp/0', 'permission_denied']]);
+  const made = await d.call('agent.session.create', {lease: d.lease});
+  assert.deepEqual(made.mcp.map(m => [m.ok, m.error.code]), [[false, 'pappai.permission_denied']]);
+  assert.equal((await d.raw('agent.session.create', {lease: d.lease, strict: true})).error.code, 'mcp_unavailable');
+});
+
+test('one task, with a lease and without', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  assert.deepEqual(await c.call('agent.execute', {input: 'q'}), {output: 're:q'});
+  // Codex lists its tools all the same; without a lease there is nowhere to run them.
+  await c.call('agent.execute', {input: 'run id'});
+  assert.ok(!w.printed().includes('uid='), w.printed());
+  assert.deepEqual(await c.call('agent.execute', {input: 'run pwd > where.txt', lease: c.lease, settings: {cwd: c.project}}), {output: 'ran'});
+  assert.equal(readFileSync(join(c.project, 'where.txt'), 'utf8').trim(), c.project);
+  assert.deepEqual((await w.own(main, 'agent.session.list')).sessions, []);
+});

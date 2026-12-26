@@ -23,10 +23,13 @@ async function world(t, options = {}) {
   };
   const ask = async ({env, id}) => {
     const done = once(server, 'turn/completed', p => p.threadId === id), t0 = performance.now();
+    // As Sessions does: a session at work is not idle.
+    env.busy(true);
     await env.ensure();
     await server.rpc('turn/start', {threadId: id, input: [{type: 'text', text: 'go'}], environments: [env.selection], sandboxPolicy: {type: 'externalSandbox'}});
     const started = performance.now() - t0;
     const {turn} = await done;
+    env.busy(false);
     return {status: turn.status, started, output: /\[[\w-]*\]/.exec(JSON.stringify(provider.requests.at(-1).input.at(-1)))?.[0]};
   };
   return {provider, server, bridge, launched, start, ask};

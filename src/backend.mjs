@@ -1,0 +1,45 @@
+// The account that this APP holds: Codex, its sign-in and the sessions.
+import { join } from 'node:path';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { SessionIndex, sweepLeases } from '@flinbein/pappai-agent-kit/sessions';
+import { Account } from './account.mjs';
+import { ExecBridge } from './exec-bridge.mjs';
+import { McpGateway } from './mcp-gateway.mjs';
+import { createProject } from './project.mjs';
+import { createReads } from './read.mjs';
+import { AppServer } from './server.mjs';
+import { Sessions } from './sessions.mjs';
+
+/** Threads without a session: deleted ones that a fork still needed, and those of an APP that died while it made them. */
+async function strays(server, index) {
+  const found = [];
+  for (let cursor = null; ; ) {
+    const page = await server.rpc('thread/list', {limit: 100, modelProviders: [], useStateDbOnly: true, ...(cursor ? {cursor} : {})});
+    found.push(...page.data.map(t => t.id).filter(id => !index.get(id)));
+    if (!(cursor = page.nextCursor)) return found;
+  }
+}
+
+/** The backend of createAgent. onStatus: the sign-in began or ended; signedIn: it has just succeeded. */
+export async function startBackend({runtime, home, publish, limits, onStatus, log = m => console.error(m)}) {
+  const server = new AppServer({home, log});
+  const account = new Account(server), index = new SessionIndex(join(home, 'sessions.sqlite')), exec = new ExecBridge(server, {log}), gateway = new McpGateway({log});
+  const readLease = async lease => {
+    let data;
+    try { data = await runtime.call(lease, '$.lease.get'); } catch (e) {
+      if (['pappai.not_found', 'pappai.permission_denied', 'pappai.lease_revoked'].includes(e.code)) throw new MethodError('lease_revoked', 'The lease of the session is closed');
+      throw e;
+    }
+    if (data.suspended) throw new MethodError('lease_suspended', 'The lease of the session is suspended');
+  };
+  const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, project: createProject(), onExpired: () => account.expired(), log});
+  account.onChange(onStatus);
+  await server.ready;
+  sessions.recover();
+  void sweepLeases(runtime, index, row => sessions.delete(row)).then(async () => sessions.sweep(await strays(server, index))).catch(e => log(`old sessions were not cleared: ${e.code ?? e.message}`));
+  return {
+    server, account, index, sessions, reads: createReads({server, index, running: s => sessions.running(s)}),
+    status: async () => ({...await account.status(), version: server.version}),
+    async stop() { await sessions.stop(); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
+  };
+}
