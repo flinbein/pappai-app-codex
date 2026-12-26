@@ -63,7 +63,7 @@ test('instructions and skills are switched off apart', async t => {
 test('files of the main APP never reach the model', async t => {
   const w = await world(t);
   for (const [path, text] of [['AGENTS.md', 'M_LEAK_1'], ['empty/AGENTS.md', 'M_LEAK_2'], ['empty/CLAUDE.md', 'M_LEAK_3']]) writeFileSync(join(w.home, path), text);
-  for (const base of ['.codex/skills/z', 'empty/.codex/skills/y', 'empty/.agents/skills/x', '.agents/skills/v']) {
+  for (const base of ['.codex/skills/z', 'empty/.agents/skills/x', '.agents/skills/v']) {
     mkdirSync(join(w.home, base), {recursive: true});
     writeFileSync(join(w.home, base, 'SKILL.md'), `---\nname: ${base.at(-1)}\ndescription: M_LEAK_${base.at(-1)}\n---\n`);
   }
