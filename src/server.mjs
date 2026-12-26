@@ -10,6 +10,8 @@ import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 const CONFIG = ['approval_policy="never"', 'cli_auth_credentials_store="file"', 'check_for_update_on_startup=false', 'analytics.enabled=false',
   'skills.bundled.enabled=false', 'features.image_generation=false',
+  // The model picks a skill by its description.
+  'features.omit_skill_descriptions=false',
   // The connectors and plugins of the ChatGPT account belong to its owner, not to the callers of this APP.
   'features.apps=false', 'features.plugins=false', 'features.remote_plugin=false', 'features.tool_suggest=false', 'features.hooks=false',
   // Goals start turns on their own, and sub-agents are sessions that nobody could see or delete.

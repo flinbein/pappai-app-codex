@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import test from 'node:test';
+import WebSocket from 'ws';
+import { ExecBridge, launchInLease } from '../src/exec-bridge.mjs';
+import { codexBinary } from '../src/server.mjs';
+import { fakeProvider, once, startServer } from './helpers.mjs';
+
+const execServers = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).filter(d => { try { return readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0')[1] === 'exec-server' && !readFileSync(`/proc/${d}/stat`, 'utf8').includes(') Z'); } catch { return false; } }).map(Number);
+const until = async (fn, ms = 5000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 20))) if (await fn()) return true; return false; };
+
+async function world(t, options = {}) {
+  const provider = await fakeProvider(t, (_, last) => last.includes('_output') ? {text: 'done'} : {call: {name: 'exec_command', args: {cmd: 'echo "[$SESSION]"', yield_time_ms: 3000}}});
+  const server = await startServer(t, {provider});
+  const launched = [];
+  const bridge = new ExecBridge(server, {launch: s => { launched.push(s.session); return {command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp', SESSION: s.session}}; }, ...options});
+  t.after(() => bridge.stop());
+  const start = async () => {
+    const env = await bridge.open({lease: 'L', cwd: '/tmp'});
+    const {thread} = await server.rpc('thread/start', {cwd: server.emptyDir, environments: []});
+    env.bind(thread.id);
+    return {env, id: thread.id};
+  };
+  const ask = async ({env, id}) => {
+    const done = once(server, 'turn/completed', p => p.threadId === id), t0 = performance.now();
+    await env.ensure();
+    await server.rpc('turn/start', {threadId: id, input: [{type: 'text', text: 'go'}], environments: [env.selection], sandboxPolicy: {type: 'externalSandbox'}});
+    const started = performance.now() - t0;
+    const {turn} = await done;
+    return {status: turn.status, started, output: /\[[\w-]*\]/.exec(JSON.stringify(provider.requests.at(-1).input.at(-1)))?.[0]};
+  };
+  return {provider, server, bridge, launched, start, ask};
+}
+
+test('a command of the agent runs in the process of its session, which knows the session', async t => {
+  const w = await world(t);
+  const [a, b] = [await w.start(), await w.start()];
+  assert.equal((await w.ask(a)).output, `[${a.id}]`);
+  assert.equal((await w.ask(b)).output, `[${b.id}]`);
+  assert.deepEqual(w.launched.sort(), [a.id, b.id].sort());
+});
+
+test('a process that was killed does not hold the next turn', async t => {
+  const w = await world(t);
+  const s = await w.start();
+  await w.ask(s);
+  for (const pid of execServers()) process.kill(pid, 'SIGKILL');
+  const next = await w.ask(s);
+  assert.deepEqual([next.status, next.output], ['completed', `[${s.id}]`]);
+  assert.ok(next.started < 5000, `${next.started} ms`);
+});
+
+test('an idle session keeps no process and wakes up for a turn', async t => {
+  const w = await world(t, {idleMs: 200});
+  const s = await w.start();
+  await w.ask(s);
+  assert.ok(await until(() => execServers().length === 0), 'the process is still there');
+  await new Promise(r => setTimeout(r, 1500));
+  assert.equal(execServers().length, 0, 'a reconnection started it again');
+  const next = await w.ask(s);
+  assert.equal(next.output, `[${s.id}]`);
+  assert.ok(next.started < 2000, `${next.started} ms`);
+});
+
+test('the server is told about the sessions again after its restart', async t => {
+  const w = await world(t);
+  const s = await w.start();
+  await w.ask(s);
+  const back = once(w.server, 'back');
+  process.kill(w.server.pid, 'SIGKILL');
+  await back;
+  await w.server.rpc('thread/resume', {threadId: s.id, excludeTurns: true});
+  assert.equal((await w.ask(s)).output, `[${s.id}]`);
+});
+
+test('nobody else can connect, and a closed session has no process', async t => {
+  const w = await world(t);
+  const s = await w.start();
+  await w.ask(s);
+  const refused = headers => new Promise(r => { const ws = new WebSocket(s.env.url, {headers}); ws.on('error', e => r(e.message)); ws.on('open', () => r('open')); });
+  assert.match(await refused({}), /401/);
+  assert.match(await refused({authorization: 'Bearer x'}), /401/);
+  s.env.close();
+  assert.ok(await until(() => execServers().length === 0));
+});
+
+test('the process gets the lease and the program, not the folders of this APP', () => {
+  const {command, args} = launchInLease({lease: 'LEASE', session: 'S', binary: '/app/x/bin/codex'});
+  assert.deepEqual([command, ...args], ['pappai', '--as', 'LEASE', '--tag', 'session=S', 'run', '--rpc', '--forward-holder', '/app/x/bin:/run/codex:ro', '/run/codex/codex', 'exec-server', '--listen', 'stdio']);
+});

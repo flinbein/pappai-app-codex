@@ -1,0 +1,150 @@
+// The working environment of a session: `codex exec-server` in the sandbox of the lease. Codex wants a web socket, the
+// process speaks on stdio, and this bridge stands between them. The address of a session never changes: a thread whose
+// address is dead hangs, while Codex comes back to the same address by itself.
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { dirname } from 'node:path';
+import { WebSocketServer } from 'ws';
+import { readLines } from '@flinbein/pappai-agent-kit/lines';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { codexBinary } from './server.mjs';
+
+export function launchInLease({lease, session, binary = codexBinary()}) {
+  return {command: 'pappai', args: ['--as', lease, '--tag', `session=${session}`, 'run', '--rpc', '--forward-holder', `${dirname(binary)}:/run/codex:ro`, '/run/codex/codex', 'exec-server', '--listen', 'stdio']};
+}
+
+export class ExecBridge {
+  #server; #launch; #idleMs; #log; #links = new Map(); #http; #listening; #generation = 0;
+
+  constructor(server, {launch = launchInLease, idleMs = 10 * 60_000, log = m => console.error(m)} = {}) {
+    this.#server = server; this.#launch = launch; this.#idleMs = idleMs; this.#log = log;
+    server.on('lost', () => { this.#generation++; });
+    const sockets = new WebSocketServer({noServer: true, maxPayload: 256 * 1024 * 1024, perMessageDeflate: false});
+    this.#http = createServer((_, res) => res.writeHead(404).end());
+    this.#http.on('upgrade', (req, socket, head) => {
+      const link = this.#links.get(req.url.slice(1));
+      if (!link || req.headers.authorization !== `Bearer ${link.token}`) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
+      sockets.handleUpgrade(req, socket, head, ws => link.connected(ws));
+    });
+    this.#listening = new Promise((resolve, reject) => { this.#http.once('error', reject); this.#http.listen(0, '127.0.0.1', resolve); });
+  }
+
+  /**
+   * Prepares the environment of a session before its thread exists; bind(session) names it.
+   * @returns {Promise<{selection: {environmentId: string, cwd: string}, url: string, bind(session: string): void, ensure(): Promise<void>, busy(on: boolean): void, close(): void}>}
+   */
+  async open({lease, cwd}) {
+    await this.#listening;
+    const key = randomUUID(), token = randomBytes(32).toString('hex'), url = `ws://127.0.0.1:${this.#http.address().port}/${key}`;
+    const link = new Link({key, token, lease, launch: this.#launch, idleMs: this.#idleMs, log: this.#log});
+    this.#links.set(key, link);
+    let known = -1;
+    const register = async () => {
+      if (known === this.#generation) return;
+      const generation = this.#generation;
+      await this.#server.rpc('environment/add', {environmentId: key, execServerUrl: url, authBearerToken: token});
+      known = generation;
+    };
+    await register();
+    return {
+      selection: {environmentId: key, cwd}, url,
+      bind: session => link.bind(session),
+      // Called before every turn: a turn that starts without an environment waits for it in silence.
+      ensure: async () => { await register(); await link.wake(); },
+      busy: on => link.busy(on),
+      close: () => { this.#links.delete(key); link.close(); },
+    };
+  }
+
+  async stop() {
+    for (const link of this.#links.values()) link.close();
+    this.#links.clear();
+    this.#http.closeAllConnections();
+    await new Promise(r => this.#http.close(r));
+  }
+}
+
+class Link {
+  #o; #session = Promise.withResolvers(); #ws = null; #child = null; #early = []; #asleep = false; #closed = false; #busy = false; #timer; #waiting = []; #failure = null;
+  constructor(options) { this.#o = options; this.token = options.token; }
+
+  bind(session) { this.#session.resolve(session); this.#touch(); }
+  busy(on) { this.#busy = on; this.#touch(); }
+
+  connected(ws) {
+    this.#ws?.terminate();
+    this.#stopChild();
+    this.#ws = ws;
+    this.#early = [];
+    ws.on('message', data => {
+      const line = data.toString();
+      if (this.#ws !== ws) return;
+      if (this.#child) this.#child.stdin.write(line + '\n'); else this.#early.push(line);
+    });
+    ws.on('close', () => { if (this.#ws === ws) { this.#ws = null; this.#stopChild(); } });
+    ws.on('error', () => {});
+    // While the session sleeps the connection waits here, so that waking up needs no new one.
+    if (!this.#asleep) void this.#start(ws);
+  }
+
+  async #start(ws) {
+    const session = await this.#session.promise;
+    if (this.#ws !== ws || this.#child || this.#closed) return;
+    const {command, args, env} = this.#o.launch({lease: this.#o.lease, session});
+    const child = this.#child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe'], ...(env ? {env} : {})});
+    let errors = '';
+    child.stderr.on('data', d => { errors = (errors + d).slice(-4096); });
+    child.stdin.on('error', () => {});
+    readLines(child.stdout, line => { if (this.#child === child) { ws.send(line); this.#settle(null); } });
+    const ended = reason => {
+      if (this.#child !== child) return;
+      this.#child = null;
+      const last = errors.trim().split('\n').at(-1);
+      let code;
+      try { code = JSON.parse(last).code; } catch { /* plain text */ }
+      this.#o.log(`the environment of session ${session} ended: ${code ?? reason}`);
+      this.#settle(new MethodError('agent.environment_failed', `The sandbox of the session did not start: ${code ?? last ?? reason}`, code ? {code} : undefined));
+      ws.terminate();
+    };
+    child.on('error', e => ended(e.code));
+    child.on('close', (code, signal) => ended(signal ?? code));
+    for (const line of this.#early.splice(0)) child.stdin.write(line + '\n');
+    this.#touch();
+  }
+  #settle(error) { for (const w of this.#waiting.splice(0)) if (error) w.reject(error); else w.resolve(); }
+
+  /** Resolves when the process answers; Codex reconnects by itself, within a few seconds at most. */
+  wake(timeoutMs = 20_000) {
+    this.#asleep = false;
+    this.#touch();
+    if (this.#child && this.#ws) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.#settle(new MethodError('agent.environment_failed', 'The sandbox of the session does not answer')), timeoutMs);
+      const done = fn => v => { clearTimeout(timer); fn(v); };
+      this.#waiting.push({resolve: done(resolve), reject: done(reject)});
+      if (this.#ws) void this.#start(this.#ws);
+    });
+  }
+
+  #touch() {
+    clearTimeout(this.#timer);
+    if (this.#busy || this.#closed) return;
+    this.#timer = setTimeout(() => { this.#asleep = true; this.#stopChild(); this.#ws?.terminate(); }, this.#o.idleMs);
+    this.#timer.unref();
+  }
+  #stopChild() {
+    const child = this.#child;
+    this.#child = null;
+    if (!child) return;
+    child.stdin.end();
+    child.kill('SIGTERM');
+  }
+  close() {
+    this.#closed = true;
+    clearTimeout(this.#timer);
+    this.#settle(new MethodError('agent.environment_failed', 'The session is closed'));
+    this.#stopChild();
+    this.#ws?.terminate();
+  }
+}
