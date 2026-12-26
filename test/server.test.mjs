@@ -40,7 +40,9 @@ test('a server that dies fails the open requests and comes back', async t => {
 
 test('a request without an answer ends in time, a refusal keeps its message', async t => {
   const server = await startServer(t, {provider: await fakeProvider(t)});
-  await assert.rejects(server.rpc('thread/list', {}, {timeoutMs: 0}), {code: 'agent.provider_timeout'});
+  process.kill(server.pid, 'SIGSTOP');
+  await assert.rejects(server.rpc('thread/list', {}, {timeoutMs: 50}), {code: 'agent.provider_timeout'});
+  process.kill(server.pid, 'SIGCONT');
   await assert.rejects(server.rpc('thread/read', {threadId: '01a2b3d6-1420-7213-a0ad-f0c114e3043b'}), e => e.code === 'agent.provider_error' && /01a2b3d6/.test(e.message));
 });
 
