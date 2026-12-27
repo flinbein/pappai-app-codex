@@ -43,9 +43,13 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 
 **The terminal of Codex talks to a filter, never to the app-server.** The program runs in the sandbox of the lease, so its messages may be forged. `tui-filter.mjs` answers only the requests that it lists, only for sessions with the lease and the owner of its window, and copies parameters by name. Turns go through `Sessions` like those of other callers. The app-server would read a `localImage` from the disk of the main APP, so the filter reads it with the lease and sends the bytes. Cursors of the history name a session too and are checked.
 
+A program that has gone wrong must not take the memory of the main APP, which holds every session. The filter sends one message at a time, with at most 40 MB of images read for it; it stops listening while 64 MB or 64 requests wait for an answer, closes a connection that leaves 64 MB unread, and takes eight connections.
+
 **What the terminal needs to be told** (Codex 0.180): an environment named `local`, else it shows no images and reads no files; the same rights in every answer, else it refuses `/fork`; an answer and a failed turn for `!command`, since an error ends it and silence lets it wait for ever; no parents in `thread/list`, else it takes the sessions for sub-agents.
 
 **The terminal takes the filter for its own daemon.** Only then does it read files and show images itself. It recognises one by a link in `CODEX_HOME` to a socket named by the hash of the link's path, in `/tmp/codex-daemon-UID`. The main APP prepares both folders in its own `/tmp` and lends them to the one process with `--forward-holder`, so no other process of the lease sees the socket: there `/tmp/codex-daemon-0` is empty.
+
+The program can write anything into the folder of its window, a directory without rights included. So a child process removes it, after giving itself the rights, and a failure is only logged: `rmSync` once stopped the account for every profile. `rm` and `chmod` follow no link out of the folder. A start removes what an APP that died has left. When the account changes, `stop` of the backend closes the windows first.
 
 **Leaving in the first five seconds takes until they are over** when the lease has no network. At its start Codex asks GitHub for announcements, probably the cause; no setting turns it off.
 

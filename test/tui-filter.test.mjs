@@ -22,7 +22,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, what = 'it') { for (const end = Date.now() + 8000; Date.now() < end; await sleep(10)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 
 /** Sessions of two leases and two owners, and a window on the session `s`. */
-async function world(t, {limits = {}, files = {}} = {}) {
+async function world(t, {limits = {}, files = {}, access = ACCESS, readFile} = {}) {
   const held = [];
   const provider = await fakeProvider(t, async (_, last) => {
     if (last.includes('_output')) return {text: 'ran'};
@@ -37,15 +37,15 @@ async function world(t, {limits = {}, files = {}} = {}) {
   const events = [];
   const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}), idleMs: 60,
     publish: (owner, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, log: () => {}});
-  const create = async (fields = {}) => (await sessions.create({lease: 'L', settings: {cwd: '/tmp'}, access: ACCESS, ...fields})).session;
+  const create = async (fields = {}) => (await sessions.create({lease: 'L', settings: {cwd: '/tmp'}, access, ...fields})).session;
   const s = await create({title: 'Mine'}), foreign = {lease: await create({lease: 'L2'}), owner: await create({owner: 'P1'})};
   // What reaches the app-server from here on.
   // An idle session is unloaded at any time, that is not of the window.
   const asked = [], rpc = server.rpc.bind(server);
   server.rpc = (method, params, ...rest) => { if (method !== 'thread/unsubscribe') asked.push([method, params]); return rpc(method, params, ...rest); };
   const socketPath = join(mkdtempSync(join(tmpdir(), 'tui-')), 'app.sock');
-  const filter = await openFilter({sessions, server, index, row: index.get(s), access: ACCESS, socketPath, log: () => {},
-    readFile: async path => { if (!files[path]) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); return files[path]; }});
+  const filter = await openFilter({sessions, server, index, row: index.get(s), access, socketPath, log: () => {},
+    readFile: readFile ?? (async path => { if (!files[path]) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); return files[path]; })});
   t.after(async () => { for (const h of held) h(); await filter.close(); await sessions.stop(); await Promise.all([exec.stop(), gateway.stop()]); index.close(); });
 
   const connect = async () => {
@@ -282,4 +282,58 @@ test('/compact runs as a turn of the session', async t => {
   assert.equal(w.events.filter(e => e.name === 'session.turn' && e.state === 'ended').length, 2);
   await c.ok('thread/name/set', {threadId: w.s, name: 'Named'});
   assert.equal(w.index.get(w.s).title, 'Named');
+});
+
+test('a restart of Codex leaves an open session its connections', async t => {
+  const access = {...ACCESS, pappai: true}, w = await world(t, {access}), c = await w.connect();
+  await w.resume(c);
+  const back = once(w.server, 'back'), lost = once(w.server, 'lost');
+  process.kill(w.server.pid, 'SIGKILL');
+  await lost;
+  await w.resume(c);
+  await back;
+  await w.say(c, w.s, 'hello');
+  await until(() => c.heard('turn/completed').length);
+  assert.match(JSON.stringify(w.provider.requests.at(-1).tools), /mcp__pappai/);
+});
+
+test('the pictures of one message have a limit together', async t => {
+  let read = 0;
+  const w = await world(t, {readFile: async () => { read++; return Buffer.concat([PNG, Buffer.alloc(1e6)]); }}), c = await w.connect();
+  await w.resume(c);
+  const {error} = await c.ask('turn/start', {threadId: w.s, input: Array(400).fill({type: 'localImage', path: '/w/a.png'})});
+  assert.match(error.message, /larger than 40 MB together/);
+  assert.ok(read < 50, `${read}`);
+  assert.equal(w.saw('turn/start').length, 0);
+});
+
+test('a window cannot pile up messages', async t => {
+  let reading = 0, most = 0;
+  const gate = Promise.withResolvers();
+  const w = await world(t, {readFile: async () => { most = Math.max(most, ++reading); await gate.promise; reading--; return PNG; }}), c = await w.connect();
+  await w.resume(c);
+  const input = [{type: 'localImage', path: '/w/a.png'}, {type: 'text', text: 'x'.repeat(20e6)}];
+  for (let i = 0; i < 10; i++) void c.ask('turn/start', {threadId: w.s, input});
+  await sleep(1500);
+  assert.equal(most, 1);
+  assert.ok(c.ws.bufferedAmount > 50e6, `${c.ws.bufferedAmount}`);
+  gate.resolve();
+  await until(() => c.ws.bufferedAmount === 0, 'the rest is heard');
+});
+
+test('a window that does not read is closed, and there are only a few of them', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const closed = new Promise(r => c.ws.once('close', r));
+  c.ws.pause();
+  for (let i = 0; i < 2000; i++) { w.server.emit('notification', 'item/commandExecution/outputDelta', {threadId: w.s, turnId: 'T', itemId: 'I', delta: 'x'.repeat(100_000)}); if (i % 100 === 0) await sleep(1); }
+  await until(() => w.sessions.loaded === 0, 'the session is let go');
+  c.ws.resume();
+  await closed;
+  const open = [];
+  for (let i = 0; i < 8; i++) open.push(await w.connect());
+  await assert.rejects(w.connect());
+  open[0].ws.close();
+  await sleep(100);
+  await w.connect();
 });

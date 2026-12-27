@@ -1,7 +1,7 @@
 // The real terminal program of Codex on a real terminal, in the sandbox of a lease.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { PKGS, sleep, test, until, world } from './codex-world.ts';
@@ -160,4 +160,23 @@ test('the lease sees nothing of the main APP or of the window, and the window le
   await w.own(c.lease, '$.node.delete');
   await x.end();
   await until('nothing left', () => readdirSync(join(tmp, 'codex-windows')).length === 0);
+});
+
+test('a window ends with the account of its APP, and nothing in it keeps the APP from starting', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main), windows = join(w.ctx.config.paths.tmp, main, 'codex-windows');
+  const spoil = () => { const home = join(windows, readdirSync(windows).at(-1), 'home', 'x'); mkdirSync(home); writeFileSync(join(home, 'f'), '1'); chmodSync(home, 0); };
+  const x = terminal(t, c, main, {lease: c.lease, cwd: c.project});
+  await x.ready();
+  spoil();
+  await w.own(main, 'agent.config.set', {config: {account: {lease: '00000000-0000-4000-8000-000000000000'}}});
+  await x.end();
+  await until('an empty folder', () => readdirSync(windows).length === 0);
+  // What an APP that died has left.
+  mkdirSync(join(windows, 'wOLD', 'home'), {recursive: true});
+  spoil();
+  await w.own(main, 'agent.config.set', {config: {account: 'self'}});
+  assert.equal((await c.call('agent.session.list')).sessions.length, 1);
+  await until('an empty folder', () => readdirSync(windows).length === 0);
+  const [{session}] = (await c.call('agent.session.list')).sessions, y = terminal(t, c, main, {session});
+  await y.ready();
 });

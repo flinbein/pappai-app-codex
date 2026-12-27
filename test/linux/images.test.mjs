@@ -72,3 +72,23 @@ test('an agent draws with its tool and with the program, in the lease of its ses
   await d.run(other, `run touch /tmp/n.png; pappai call ${p.id} codex.imagegen '${JSON.stringify({prompt: 'TMP', out: '/tmp/n.png'})}' --write /tmp/n.png; ls -l /tmp/n.png`);
   assert.match(w.printed(), new RegExp(String(SIZE + 3)));
 });
+
+test('an image is not drawn into a /tmp that nobody lent', async t => {
+  const {w, p, c, at} = await pair(t), call = (out, ...flags) => cli(c.id, ['call', p.id, 'codex.imagegen', JSON.stringify({prompt: 'LOST', references: [at('a.png')], out}), '--read', at('a.png'), ...flags]);
+  await cli(c.id, ['run', 'mkdir', '/tmp/ro', '/tmp/rw']);
+  const before = w.provider.requests.length;
+  for (const [out, ...flags] of [['/tmp/y.png'], ['/tmp/ro/y.png', '--read', '/tmp/ro'], ['/tmp/y.png', '--write', '/tmp/rw']]) {
+    const refused = await call(out, ...flags);
+    assert.notEqual(refused.code, 0, out);
+    assert.match(refused.err, /permission_denied/);
+  }
+  const d = await w.caller('d', p.id, {lease: {files: {open: [{action: 'open'}]}}}), session = await d.create();
+  await d.run(session, `draw ${JSON.stringify({prompt: 'LOST', out: '/tmp/y.png'})}`);
+  assert.match(w.printed(), /permission_denied/);
+  await d.run(session, `draw ${JSON.stringify({prompt: 'x', references: ['/dev/zero'], out: join(d.project, 'o.png')})}`);
+  assert.match(w.printed(), /invalid_input/);
+  assert.ok(!w.provider.requests.slice(before).some(r => script(r)));
+  assert.equal((await call('/tmp/rw/y.png', '--write', '/tmp/rw')).code, 0);
+  const listed = await cli(c.id, ['run', 'ls', '-A', '/tmp/rw', '/tmp/ro']);
+  assert.equal(listed.out.toString().trim(), '/tmp/ro:\n\n/tmp/rw:\ny.png');
+});

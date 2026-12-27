@@ -92,14 +92,20 @@ export class Images {
    * @param {{prompt: string, references?: {name: string, data: Buffer}[], transparentBackground?: boolean, signal?: AbortSignal}} options
    * @returns {Promise<{data: Buffer, width: number, height: number, bytes: number}>}
    */
-  async generate({prompt, references = [], transparentBackground, signal}) {
+  generate(image) { return this.reserved(draw => draw(image)); }
+  /** Takes a turn of the account before the files are read: they stay in memory. run gets the function that draws. */
+  async reserved(run) {
+    const release = this.#slot();
+    try { return await run(image => this.#generate(image)); } finally { release(); }
+  }
+  async #generate({prompt, references = [], transparentBackground, signal}) {
     if (references.length > MAX_REFERENCES) throw new MethodError('invalid_input', `At most ${MAX_REFERENCES} references`, {path: '/references'});
     const types = references.map(({name, data}) => {
       if (data.length > MAX_REFERENCE_BYTES) throw new MethodError('invalid_input', `${name} is larger than 20 MB`, {path: '/references'});
       return imageType(data) ?? (() => { throw new MethodError('invalid_input', `${name} is not a PNG, JPEG or WebP image`, {path: '/references'}); })();
     });
     if (signal?.aborted) throw cancelled();
-    const release = this.#slot(), folder = join(this.#home, randomUUID());
+    const folder = join(this.#home, randomUUID());
     const job = {verified: false, output: undefined, refusal: undefined, params: {prompt}, done: Promise.withResolvers(), ended: Promise.withResolvers()};
     job.done.promise.catch(() => {});
     if (transparentBackground) job.params.transparent_background = true;
@@ -124,7 +130,6 @@ export class Images {
       if (turn) await this.#stop(thread.id, turn.id, job);
       if (thread) { this.#jobs.delete(thread.id); await this.#server.rpc('thread/unsubscribe', {threadId: thread.id}).catch(() => {}); rmSync(join(this.#generated, thread.id), {recursive: true, force: true}); }
       rmSync(folder, {recursive: true, force: true});
-      release();
     }
   }
   /** What the model would say about the image costs time and tokens; nobody reads it. */
@@ -144,7 +149,7 @@ export class Images {
 
   /** Draws from files into a file, with the rights of whoever asks. See drawFiles. */
   async drawTo(options) {
-    const {data: _, ...result} = await drawFiles(image => this.generate(image), options);
+    const {data: _, ...result} = await this.reserved(draw => drawFiles(draw, options));
     return result;
   }
 }

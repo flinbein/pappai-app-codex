@@ -107,6 +107,8 @@ It is the same session as in the methods: messages from both appear in one place
 - `/new` and `/fork` make sessions on the same lease, `/resume` opens the other sessions of that lease.
 - `/model` changes the model of this session only.
 - When it ends, Codex prints `codex resume SESSION_ID`. Here pass this ID to `agent.terminal`.
+- The images of one message may take 40 MB together, each up to 20 MB.
+- The window closes when the main APP stops or changes its account.
 - Images appear in a terminal that supports SIXEL, such as the one of the pappai panel, after `Ctrl+T`.
 - `/status` shows the e-mail address and the plan of the account.
 
@@ -123,7 +125,7 @@ pappai call APP codex.imagegen '{"prompt": "The cat of image 1 as a stamp", "ref
 pappai call APP codex.imagegen '{"prompt": "A red cube"}' > cube.png
 ```
 
-A path that does not exist cannot be lent, so for a new file lend its folder. The caller needs the permission `{"node": "APP", "methods": "codex.imagegen"}`.
+A path that does not exist cannot be lent, so for a new file lend its folder, also in `/tmp`: a `/tmp` that is not lent is refused. The caller needs the permission `{"node": "APP", "methods": "codex.imagegen"}`.
 
 An image uses the limits of the subscription and counts as a running turn: with `maxActiveTurns` of 1 an agent cannot draw during its own turn. It is a PNG whose size the generator chooses.
 

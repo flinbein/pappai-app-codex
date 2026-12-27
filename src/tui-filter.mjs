@@ -14,6 +14,8 @@ const NO_SHELL = 'Commands with ! do not run here. Ask the agent to run them.';
 // The same in every answer: Codex compares them and refuses a copy with other rights.
 const SANDBOX = {type: 'externalSandbox', networkAccess: 'enabled'};
 const UUID = /^[0-9a-f-]{36}$/i;
+// A program that has gone wrong, or is not Codex, must not take the memory of all sessions.
+const MB = 2 ** 20, MAX_PICTURES = 40 * MB, MAX_MESSAGE = 64 * MB, MAX_HEARD = 64 * MB, MAX_REQUESTS = 64, MAX_UNREAD = 64 * MB, MAX_CONNECTIONS = 8;
 
 // News of a session that a terminal shows. Everything else stays here.
 const NEWS = new Set(['error', 'warning', 'thread/status/changed', 'thread/readState/changed', 'thread/name/updated', 'thread/settings/updated', 'thread/tokenUsage/updated', 'thread/compacted',
@@ -64,13 +66,15 @@ export async function openFilter({sessions, server, index, row: {session: first,
   /** A turn of the window. `localImage` must never reach Codex: it would read the file here, beside the sign-in. */
   async function inputOf(items) {
     if (!Array.isArray(items) || !items.length) throw invalid('The message is empty');
-    return Promise.all(items.map(async item => {
+    let size = 0;
+    const read = async item => {
       switch (item?.type) {
         case 'text': if (typeof item.text === 'string') return {type: 'text', text: item.text}; break;
         case 'image': if (typeof item.url === 'string' && /^data:image\/[a-z.+-]+;base64,/.test(item.url)) return {type: 'image', url: item.url}; break;
         case 'localImage': {
           if (typeof item.path !== 'string' || !item.path.startsWith('/')) throw invalid('An image needs an absolute path');
           const data = await readFile(item.path, {limit: MAX_REFERENCE_BYTES}), type = imageType(data);
+          if ((size += data.length) > MAX_PICTURES) throw invalid('The images of one message are larger than 40 MB together');
           if (!type) throw invalid(`${item.path} is not a PNG, JPEG or WebP image`);
           return {type: 'image', url: `data:${MIME[type]};base64,${data.toString('base64')}`};
         }
@@ -79,8 +83,14 @@ export async function openFilter({sessions, server, index, row: {session: first,
         case 'skill': if (text(item.name) && text(item.path)) return {type: 'text', text: `[$${item.name}](${item.path})`}; break;
       }
       throw invalid('This kind of input is not supported here');
-    }));
+    };
+    const input = [];
+    for (const item of items) input.push(await read(item));
+    return input;
   }
+  /** One message at a time, with its pictures. */
+  let sending = Promise.resolve();
+  const inTurn = run => { const next = sending.then(run); sending = next.catch(() => {}); return next; };
   /** The cursor of Codex names a session too. */
   function checkCursor(cursor, id) {
     if (cursor === undefined || cursor === null) return;
@@ -93,7 +103,12 @@ export async function openFilter({sessions, server, index, row: {session: first,
     #ws; #open = new Map(); #working = new Map(); #current = first; #closed = false;
     constructor(ws) { this.#ws = ws; }
 
-    say(method, params) { if (!this.#closed) this.#ws.send(JSON.stringify({method, params})); }
+    #write(message) {
+      if (this.#closed) return;
+      if (this.#ws.bufferedAmount > MAX_UNREAD) { log('a terminal does not read and was closed'); this.close(); return; }
+      this.#ws.send(JSON.stringify(message));
+    }
+    say(method, params) { this.#write({method, params}); }
     news(method, params) {
       if (NEWS_OF_ACCOUNT.has(method)) { this.say(method, params); return; }
       const id = params?.threadId;
@@ -118,10 +133,9 @@ export async function openFilter({sessions, server, index, row: {session: first,
     back() { for (const id of this.#open.keys()) sessions.attach({session: id}, access).then(detach => detach(), e => log(`a session of a terminal was not loaded again: ${e.code ?? e.message}`)); }
 
     async #show(id, params = {}) {
-      if (!this.#open.has(id)) {
-        const detach = await sessions.attach(mine(id), access);
-        if (this.#closed || this.#open.has(id)) detach(); else this.#open.set(id, detach);
-      }
+      // Also for one that is open: after a restart of Codex the first to load it decides about its connections.
+      const detach = await sessions.attach(mine(id), access);
+      if (this.#closed) detach(); else { this.#open.get(id)?.(); this.#open.set(id, detach); }
       this.#current = id;
       const result = await server.rpc('thread/resume', {threadId: id, excludeTurns: true, cwd: server.emptyDir, ...pick(params, ['excludeTurns', 'initialTurnsPage'])});
       const row = mine(id);
@@ -137,8 +151,8 @@ export async function openFilter({sessions, server, index, row: {session: first,
       return server.rpc(method, {threadId, ...(cursor != null ? {cursor} : {}), ...pick(params, names)});
     }
     async #send({threadId, input, clientUserMessageId}, turn) {
-      const row = mine(threadId);
-      return sessions.send(row, {input: await inputOf(input), access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})});
+      mine(threadId);
+      return inTurn(async () => sessions.send(mine(threadId), {input: await inputOf(input), access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})}));
     }
 
     requests = {
@@ -239,17 +253,24 @@ export async function openFilter({sessions, server, index, row: {session: first,
         if (!(e instanceof MethodError)) log(`${m.method} of a terminal: ${e.name} ${e.message}`);
         answer = {error: {code: -32600, message: e instanceof MethodError ? e.message : 'Internal error'}};
       }
-      if (!this.#closed) this.#ws.send(JSON.stringify({id: m.id, ...answer}));
+      this.#write({id: m.id, ...answer});
     }
   }
 
   const windows = new Set(), done = Promise.withResolvers();
-  const sockets = new WebSocketServer({noServer: true, maxPayload: 256 * 1024 * 1024, perMessageDeflate: false});
+  const sockets = new WebSocketServer({noServer: true, maxPayload: MAX_MESSAGE, perMessageDeflate: false});
   const http = createServer((_, res) => res.writeHead(404).end());
-  http.on('upgrade', (req, socket, head) => sockets.handleUpgrade(req, socket, head, ws => {
+  // Requests without an answer; while there are too many, nobody is heard.
+  let heard = 0, asked = 0;
+  const full = () => heard > MAX_HEARD || asked >= MAX_REQUESTS;
+  http.on('upgrade', (req, socket, head) => sockets.clients.size >= MAX_CONNECTIONS ? socket.destroy() : sockets.handleUpgrade(req, socket, head, ws => {
     const window = new Window(ws);
     windows.add(window);
-    ws.on('message', data => void window.heard(data.toString()));
+    ws.on('message', data => {
+      heard += data.length; asked++;
+      if (full()) ws.pause();
+      void window.heard(data.toString()).finally(() => { heard -= data.length; asked--; if (!full()) for (const s of sockets.clients) if (s.isPaused) s.resume(); });
+    });
     ws.on('error', () => {});
     ws.on('close', () => { windows.delete(window); window.close(); });
   }));

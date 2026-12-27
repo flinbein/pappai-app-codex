@@ -70,18 +70,17 @@ export function imagegenMethods({agent, config, leaseFiles, spawn = spawnMcp}) {
       if (!config.get().config.imagegen) throw new MethodError('imagegen_disabled', 'Image generation is off in the configuration of this APP');
       if (out === undefined && !call.streams?.stdout) throw invalid('Give a path in `out`, or take the image from stdout', '/out');
       if (!call.lent && (out !== undefined || references.length)) throw new MethodError('permission_denied', 'Lend the files with the call: the references with --read, `out` with --write');
-      const generate = agent.mode === 'self' ? async image => (await agent.local()).images.generate(image) : remote;
       const files = call.lent ? await leaseFiles(call.lent) : null;
       try {
-        const {data, ...result} = await drawFiles(generate, {files, prompt, references, out, transparentBackground, signal});
+        const draw = generate => drawFiles(generate, {files, prompt, references, out, transparentBackground, signal});
+        const {data, ...result} = agent.mode === 'self' ? await (await agent.local()).images.reserved(draw) : await draw(remote);
         if (out === undefined) await deliver(await stdout(), data);
         return result;
       } finally { files?.close(); }
     },
     'account.imagegen': async (_, {call, signal, stdin, stdout}) => {
       await agent.checkAccount({call});
-      const image = await unpack(await stdin());
-      const {data, ...size} = await (await agent.local()).images.generate({...image, signal});
+      const {data, ...size} = await (await agent.local()).images.reserved(async draw => draw({...await unpack(await stdin()), signal}));
       await deliver(await stdout(), data);
       return size;
     },

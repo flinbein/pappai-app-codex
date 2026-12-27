@@ -9,13 +9,16 @@ const IMAGE = png(1536, 1024, 300_000);
 const SIZE = {width: 1536, height: 1024, bytes: IMAGE.length};
 
 /** A main APP and a profile whose `pappai call` reaches the method of the main APP. */
-function world({mainDraws = true, profileDraws = true, generate, tree = {}} = {}) {
+function world({busy = false, mainDraws = true, profileDraws = true, generate, tree = {}} = {}) {
   const w = {drawn: [], closed: 0, children: [], tree};
   const files = async lease => {
     const allow = path => { if (lease !== 'LENT' || !path.startsWith('/w/')) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); };
     return {read: async p => { allow(p); return tree[p]; }, check: async p => allow(p), write: async (p, data) => { tree[p] = data; }, close: () => { w.closed++; }};
   };
-  const images = {generate: async o => { w.drawn.push(o); return generate ? generate(o) : {data: IMAGE, ...SIZE}; }};
+  const images = {reserved: async run => {
+    if (busy) throw new MethodError('agent.busy', 'Too many turns');
+    return run(async o => { w.drawn.push(o); return generate ? generate(o) : {data: IMAGE, ...SIZE}; });
+  }};
   const config = imagegen => ({get: () => ({config: {imagegen}})});
   const main = imagegenMethods({config: config(mainDraws), leaseFiles: files, agent: {mode: 'self', local: async () => ({images}),
     checkAccount: async ({call}) => { if (call.lease !== 'P1') throw new MethodError('permission_denied', 'no'); }}});
@@ -103,4 +106,13 @@ test('account.imagegen serves only profiles and checks what they send', async ()
   for (const parts of [[], [Buffer.from('{}\n')], [Buffer.from('nonsense\n')], [head({prompt: 'p', references: [{name: 'a', size: 5}]}), Buffer.from('abc')], [head({prompt: 'p', references: []}), Buffer.from('abc')], [head({prompt: 'p', references: [{name: 'a', size: -1}]})], [head({prompt: 'p', references: Array(6).fill({name: 'a', size: 0})})]])
     await assert.rejects(send(parts), {code: 'invalid_input'});
   assert.deepEqual(w.drawn, []);
+});
+
+test('a busy account refuses before it takes the files', async () => {
+  const w = world({busy: true, tree: {'/w/a.png': png(8, 8)}});
+  let read = false;
+  await assert.rejects(w.main['account.imagegen']({}, {call: {lease: 'P1', streams: {stdin: true, stdout: true}}, signal: new AbortController().signal, stdin: async () => { read = true; return Readable.from([]); }, stdout: async () => new PassThrough()}), {code: 'agent.busy'});
+  assert.ok(!read);
+  await assert.rejects(w.call(w.main, {prompt: 'p', references: ['/x/refused.png'], out: '/w/o.png'}), {code: 'agent.busy'});
+  await assert.rejects(w.call(w.profile, {prompt: 'p', references: ['/w/a.png'], out: '/w/o.png'}), {code: 'agent.busy'});
 });

@@ -26,7 +26,14 @@ async function strays(server, index) {
 /** The backend of createAgent. onStatus: the sign-in began or ended; signedIn: it has just succeeded. */
 export async function startBackend({runtime, home, publish, limits, onStatus, log = m => console.error(m)}) {
   const server = new AppServer({home, log});
+  // Every call tries again, so what does not start must not stay.
+  try { return await start({server, runtime, home, publish, limits, onStatus, log}); } catch (e) { await server.stop(); throw e; }
+}
+
+async function start({server, runtime, home, publish, limits, onStatus, log}) {
   const account = new Account(server), index = new SessionIndex(join(home, 'sessions.sqlite')), exec = new ExecBridge(server, {log}), gateway = new McpGateway({log});
+  const windows = new Set();
+  let stopped = false;
   const readLease = async lease => {
     let data;
     try { data = await runtime.call(lease, '$.lease.get'); } catch (e) {
@@ -41,7 +48,7 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
     try { return await images.drawTo({...args, files, signal}); } finally { files.close(); }
   };
   const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), log});
-  clearWindows();
+  clearWindows(log);
   account.onChange(onStatus);
   await server.ready;
   sessions.recover();
@@ -53,9 +60,12 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
       const files = await leaseFiles(row.lease);
       try {
         const {close, ...window} = await openTerminal({row, access, sessions, server, index, readFile: files.read, log});
-        return {...window, close: async () => { await close(); files.close(); }};
+        const end = async () => { windows.delete(end); try { await close(); } finally { files.close(); } };
+        windows.add(end);
+        if (stopped) { await end(); throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
+        return {...window, close: end};
       } catch (e) { files.close(); throw e; }
     },
-    async stop(options) { await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
+    async stop(options) { stopped = true; await Promise.all([...windows].map(end => end())); await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };
 }
