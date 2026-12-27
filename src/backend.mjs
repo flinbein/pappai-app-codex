@@ -1,9 +1,11 @@
 // The account that this APP holds: Codex, its sign-in and the sessions.
 import { join } from 'node:path';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { leaseFiles } from '@flinbein/pappai-agent-kit/files';
 import { SessionIndex, sweepLeases } from '@flinbein/pappai-agent-kit/sessions';
 import { Account } from './account.mjs';
 import { ExecBridge } from './exec-bridge.mjs';
+import { Images } from './images.mjs';
 import { McpGateway } from './mcp-gateway.mjs';
 import { createProject } from './project.mjs';
 import { createReads } from './read.mjs';
@@ -32,13 +34,18 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
     }
     if (data.suspended) throw new MethodError('lease_suspended', 'The lease of the session is suspended');
   };
-  const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, project: createProject(), onExpired: () => account.expired(), log});
+  const images = new Images({server, home, slot: () => sessions.slot(), log});
+  const draw = async (lease, args, signal) => {
+    const files = await leaseFiles(lease);
+    try { return await images.drawTo({...args, files, signal}); } finally { files.close(); }
+  };
+  const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), log});
   account.onChange(onStatus);
   await server.ready;
   sessions.recover();
   void sweepLeases(runtime, index, row => sessions.delete(row)).then(async () => sessions.sweep(await strays(server, index))).catch(e => log(`old sessions were not cleared: ${e.code ?? e.message}`));
   return {
-    server, account, index, sessions, reads: createReads({server, index, running: s => sessions.running(s)}),
+    server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
     async stop(options) { await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };

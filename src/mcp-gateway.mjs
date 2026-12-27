@@ -5,8 +5,11 @@ import { createServer } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { createBridge, spawnMcp } from '@flinbein/pappai-agent-kit/bridge';
 import { readLines } from '@flinbein/pappai-agent-kit/lines';
+import { ImageServer } from './image-server.mjs';
 
 const PAPPAI_TOOLS = ['me', 'discover', 'help', 'call', 'stream_open', 'stream_read', 'stream_write', 'stream_resize', 'stream_close_input', 'stream_cancel'].map(n => `pappai_${n}`).join();
+// An image is given up after 300 seconds; its error should arrive first.
+const TOOL_SEC = 3600, IMAGE_SEC = 330;
 const PROBE_MS = 10_000, BODY_LIMIT = 64 * 1024 * 1024;
 const INITIALIZE = {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'pappai', version: '1'}};
 
@@ -47,23 +50,29 @@ export class McpGateway {
   }
 
   /**
-   * @param {{lease: string, mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean, names?: Record<string, string>}} options
+   * @param {{lease: string, mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean, draw?: ((args: object, signal: AbortSignal) => Promise<object>) | null, names?: Record<string, string>}} options
+   *   draw: what the image tool does; without it there is no such tool
    *   names: the names that the servers of this session had before, by node
    */
-  async open({lease, mcpLease, mcp, pappai, names = {}}) {
+  async open({lease, mcpLease, mcp, pappai, draw = null, names = {}}) {
     await this.#listening;
     const key = randomUUID(), token = randomBytes(32).toString('hex'), base = `http://127.0.0.1:${this.#http.address().port}/${key}/`;
     const session = Promise.withResolvers();
     const connect = this.#connect ?? ((server, id) => spawnMcp('pappai', serverCommands({lease, mcpLease}, server, id)));
     const taken = new Set(['pappai', ...Object.values(names)]);
+    // The name is kept free also while the tool is off; a session may be older than it.
+    let images = 'images';
+    for (let n = 2; taken.has(images); n++) images = `images_${n}`;
+    taken.add(images);
     const servers = mcp.map((server, i) => ({...server, name: names[server.node] ?? `mcp_${i + 1}`, upstream: new Upstream(async () => connect(server), this.#log)}));
     if (pappai) servers.push({name: 'pappai', upstream: new Upstream(async () => connect({pappai: true}, await session.promise), this.#log)});
+    if (draw) servers.push({name: images, timeoutSec: IMAGE_SEC, upstream: new ImageServer(draw)});
     this.#links.set(key, {token, servers});
     const link = {
       bind: id => session.resolve(id),
       get names() { return Object.fromEntries(servers.filter(s => s.node).map(s => [s.node, s.name])); },
       // Tool calls may take long; the turn as a whole can be interrupted.
-      config: () => Object.fromEntries(servers.map(s => [s.name, {url: base + s.name, http_headers: {Authorization: `Bearer ${token}`}, default_tools_approval_mode: 'approve', startup_timeout_sec: 30, tool_timeout_sec: 3600}])),
+      config: () => Object.fromEntries(servers.map(s => [s.name, {url: base + s.name, http_headers: {Authorization: `Bearer ${token}`}, default_tools_approval_mode: 'approve', startup_timeout_sec: 30, tool_timeout_sec: s.timeoutSec ?? TOOL_SEC}])),
       /** Connects every MCP connection once and names it after its server. */
       probe: () => Promise.all(servers.filter(s => s.node).map(async server => {
         const {result, error} = await server.upstream.probe(PROBE_MS);

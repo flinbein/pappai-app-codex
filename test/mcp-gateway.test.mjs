@@ -94,3 +94,37 @@ test('the servers are reached through the leases', () => {
   assert.deepEqual(own.slice(0, 6), ['--as', 'L', '--tag', 'session=S', 'mcp', '--tools']);
   assert.ok(!/exec|subscribe/.test(own[6]) && own[6].includes('pappai_call'));
 });
+
+test('the image tool has a name of its own beside foreign servers', async t => {
+  const {gateway} = await world(t);
+  const open = (names, node = 'A') => gateway.open({lease: 'L', mcpLease: 'M', mcp: [{node}], pappai: true, names, draw: async () => ({})});
+  assert.deepEqual(Object.keys((await open()).config()), ['mcp_1', 'pappai', 'images']);
+  // A session that had such a server before there were images keeps its name.
+  assert.deepEqual(Object.keys((await open({A: 'images'})).config()), ['images', 'pappai', 'images_2']);
+  const own = new McpGateway({connect: () => spawnMcp(process.execPath, [FAKE, 'Images'])});
+  t.after(() => own.stop());
+  for (const draw of [async () => ({}), null]) {
+    const link = await own.open({lease: 'L', mcpLease: 'M', mcp: [{node: 'X'}], pappai: false, draw});
+    await link.probe();
+    assert.equal(link.names.X, 'images_2');
+  }
+});
+
+test('the image tool answers with the result or the error in words', async t => {
+  const {gateway} = await world(t), asked = [];
+  const link = await gateway.open({lease: 'L', mcpLease: null, mcp: [], pappai: false, draw: async (args, signal) => {
+    asked.push(args);
+    if (args.prompt === 'busy') throw Object.assign(new Error('Too many turns'), {code: 'agent.busy'});
+    return {path: args.out, width: 1, height: 2, bytes: 3};
+  }});
+  const {images} = link.config();
+  assert.equal((await handshake(images)).result.serverInfo.name, 'images');
+  const {result: {tools: [tool]}} = await (await post(images, {id: 1, method: 'tools/list'})).json();
+  assert.deepEqual([tool.name, tool.inputSchema.required], ['imagegen', ['prompt', 'out']]);
+  const use = async args => (await (await post(images, {id: 2, method: 'tools/call', params: {name: 'imagegen', arguments: args}})).json()).result;
+  assert.deepEqual(JSON.parse((await use({prompt: 'p', out: '/a.png'})).content[0].text), {path: '/a.png', width: 1, height: 2, bytes: 3});
+  const failed = await use({prompt: 'busy', out: '/a.png'});
+  assert.deepEqual([failed.isError, JSON.parse(failed.content[0].text)], [true, {code: 'agent.busy', message: 'Too many turns'}]);
+  for (const bad of [{}, {prompt: 'p'}, {prompt: 'p', out: '/a', references: 'x'}, {prompt: 5, out: '/a'}]) assert.equal((await use(bad)).isError, true);
+  assert.equal(asked.length, 2);
+});

@@ -12,7 +12,7 @@ const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'fai
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 const isFinal = item => item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer');
 
-/** @typedef {{mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean}} Access  what the APP that is called adds to a session */
+/** @typedef {{mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean, imagegen?: boolean}} Access  what the APP that is called adds to a session */
 
 export class Sessions {
   #o; #live = new Map(); #queues = new Map(); #generation = 0; #slots = 0; #leftovers = new Set(); #stopped = false;
@@ -25,6 +25,7 @@ export class Sessions {
    * @param {object} options
    * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
    * @param {(owner: string | null, name: string, data: object) => void} options.publish
+   * @param {(lease: string, args: object, signal: AbortSignal) => Promise<object>} options.draw  makes an image for an agent, with the files of its lease
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    */
   constructor(options) {
@@ -140,7 +141,9 @@ export class Sessions {
   /** The connections that a session needs, before Codex knows of it. */
   async #open({owner, lease, settings, access, envKey, names, hidden = false}) {
     this.#running();
-    const link = await this.#o.gateway.open({lease, mcpLease: access.mcpLease, mcp: access.mcp, pappai: access.pappai, names});
+    const link = await this.#o.gateway.open({lease, mcpLease: access.mcpLease, mcp: access.mcp, pappai: access.pappai, names,
+      // Without a lease there is no file to draw into.
+      draw: access.imagegen && lease ? (args, signal) => this.#o.draw(lease, args, signal) : null});
     const env = lease ? await this.#o.exec.open({lease, cwd: settings.cwd ?? '/tmp', ...(envKey ? {key: envKey} : {})}) : null;
     return {session: null, owner, hidden, access, link, env, turn: null, last: null, info: null, running: new Map(), timer: null, idle: null, usage: null, generation: -1};
   }
@@ -195,6 +198,15 @@ export class Sessions {
 
   #running() { if (this.#stopped) throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
   #free() { if (this.#slots + [...this.#live.values()].filter(l => l.turn).length >= this.#o.limits().maxActiveTurns) throw new MethodError('agent.busy', 'Too many turns run in this account'); }
+
+  /** Takes one of the turns of the account for work outside of a session, or throws agent.busy. Returns the function that gives it back. */
+  slot() {
+    this.#running();
+    this.#free();
+    this.#slots++;
+    let held = true;
+    return () => { if (held) { held = false; this.#slots--; } };
+  }
 
   /** Starts a turn; a slot is held until Codex has answered. */
   async #start(live, settings, input, outputSchema) {

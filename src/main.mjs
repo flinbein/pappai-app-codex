@@ -4,9 +4,11 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createAgent } from '@flinbein/pappai-agent-kit/agent';
-import { ConfigStore } from '@flinbein/pappai-agent-kit/config';
+import { ConfigStore, validateConfig } from '@flinbein/pappai-agent-kit/config';
+import { leaseFiles } from '@flinbein/pappai-agent-kit/files';
 import { createRuntime, MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { startBackend } from './backend.mjs';
+import { imagegenMethods } from './imagegen.mjs';
 import { manifest } from './manifest.mjs';
 import { redact } from './server.mjs';
 
@@ -34,11 +36,12 @@ const home = join(homedir(), '.pappai-codex', self);
 try {
   mkdirSync(home, {recursive: true, mode: 0o700});
   accessSync(home, constants.W_OK);
-  config = new ConfigStore(join(home, 'config.json'));
+  config = new ConfigStore(join(home, 'config.json'), {validate: c => validateConfig(c, {imagegen: true})});
   agent = createAgent({
-    runtime, self, config, provider: {name: 'codex', title: 'Codex', version}, log,
+    runtime, self, config, provider: {name: 'codex', title: 'Codex', version, imagegen: true}, log,
     startBackend: (publish, limits) => startBackend({runtime, home, publish, limits, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
+  Object.assign(own, imagegenMethods({agent, config, leaseFiles}));
   started.resolve();
   await agent.start();
 } catch (e) {

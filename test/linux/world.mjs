@@ -17,7 +17,8 @@ export const PKGS = '/workspace/pkgs';
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export async function until(what, fn, ms = 15_000) { for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 
-export async function world(t, {answer} = {}) {
+/** generator: the APPs draw images with a stand-in. */
+export async function world(t, {answer, generator = false} = {}) {
   const w = appWorld(), dir = mkdtempSync('/workspace/data/test-');
   chmodSync(dir, 0o755);
   const key = (path, access) => ({origin: '~', key: 'workspace', path, access});
@@ -37,7 +38,7 @@ export async function world(t, {answer} = {}) {
   /** An APP set up from the package, with a folder of its own. */
   const codex = async (name, {permissions = [], config} = {}) => {
     mkdirSync(join(dir, name));
-    const id = w.ctx.tree.create('~', 'app', {name, permissions, files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}}, env: {vars: {HOME: [{$key: 'home'}]}}}).id;
+    const id = w.ctx.tree.create('~', 'app', {name, permissions, files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}}, env: {vars: {HOME: [{$key: 'home'}], ...(generator ? {NODE_OPTIONS: `--import ${PKGS}/tests/fake-generator.mjs`} : {})}}}).id;
     apps.push(id);
     const folder = join(dir, name, '.pappai-codex', id, 'codex');
     mkdirSync(folder, {recursive: true});
@@ -64,7 +65,7 @@ export async function world(t, {answer} = {}) {
   const caller = async (name, app, {network = false, rights = [], lease = {}} = {}) => {
     const project = join(dir, name);
     mkdirSync(project);
-    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: 'agent.**', events: 'agent.**', lease: true}, ...(network ? [{network: true}] : []), ...rights], files: {open: [], keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
+    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: ['agent.**', 'codex.imagegen'], events: 'agent.**', lease: true}, ...(network ? [{network: true}] : []), ...rights], files: {open: [], keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
     const c = w.open(id);
     const {id: leaseId} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true, ...lease}));
     must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));

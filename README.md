@@ -71,6 +71,7 @@ The answer lists `warnings` about missing permissions. A profile that signs in w
 | `account` | `"self"` or `{"lease": "LEASE_ID"}` |
 | `mcp` | MCP connections for the agent: `[{"node": "MCP_APP", "tools": {"readOnly": true}}]`, see [pappai-app-mcp](https://github.com/flinbein/pappai-app-mcp). This APP needs `{"node": "MCP_APP", "methods": "mcp.use"}` for each |
 | `pappai` | Give the agent the pappai tools, with the rights of its lease. `true` by default |
+| `imagegen` | Let the agents of this APP generate images, and serve `codex.imagegen`. `true` by default. The main APP and each profile have a switch of their own |
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
 | `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4) |
 
@@ -91,6 +92,21 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 - Closing the lease deletes the session; suspending it stops the turn and keeps the session.
 
 `pappai help APP --doc` describes every method.
+
+## Images
+
+Agents have the tool `imagegen`. It draws from a description and up to five reference images and saves a PNG, reading and writing with the lease of the session; the agent gets the path and the size. A change of `imagegen` in the configuration counts from the next turn, also in existing sessions.
+
+Other callers use `codex.imagegen` of the main APP or of a profile and lend the files with the call:
+
+```sh
+pappai call APP codex.imagegen '{"prompt": "The cat of image 1 as a stamp", "references": ["/workspace/project/cat.png"], "out": "/workspace/project/stamp.png"}' --write /workspace/project
+pappai call APP codex.imagegen '{"prompt": "A red cube"}' > cube.png
+```
+
+A path that does not exist cannot be lent, so for a new file lend its folder. The caller needs the permission `{"node": "APP", "methods": "codex.imagegen"}`.
+
+An image uses the limits of the subscription and counts as a running turn: with `maxActiveTurns` of 1 an agent cannot draw during its own turn. It is a PNG whose size the generator chooses.
 
 ## Who gets which rights
 
@@ -118,7 +134,7 @@ So keep one `AGENTS.md`, a `CLAUDE.md` with the line `@AGENTS.md` for Claude, an
 
 ## Limits
 
-- Terminals (`agent.setup`, `agent.console`) and image generation are planned.
+- Terminals (`agent.setup`, `agent.console`) are planned.
 - Sub-agents, plugins and the connectors of ChatGPT are off.
 - When the APP restarts, a running turn ends as `failed` with `the app restarted`. The session goes on with the next message.
 - Codex keeps a `.codex` folder in the `HOME` of the lease. It is gone with the sandbox unless the lease opens that folder for writing.

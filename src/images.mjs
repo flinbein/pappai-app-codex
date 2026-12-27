@@ -35,7 +35,13 @@ export function resetsAt(limits) {
   return full.length ? new Date(Math.max(...full) * 1000).toISOString() : undefined;
 }
 const unavailable = message => new MethodError('imagegen_unavailable', message);
-const cancelled = () => new MethodError('pappai.cancelled', 'The call was cancelled');
+export const cancelled = () => new MethodError('pappai.cancelled', 'The call was cancelled');
+
+/** A PNG with its size. */
+export function measured(data) {
+  if (imageType(data) !== 'png' || data.length < 24) throw new MethodError('agent.turn_failed', 'The generator gave no PNG image');
+  return {data, width: data.readUInt32BE(16), height: data.readUInt32BE(20), bytes: data.length};
+}
 
 export class Images {
   #server; #home; #generated; #slot; #log; #jobs = new Map();
@@ -111,7 +117,7 @@ export class Images {
       timer = setTimeout(() => job.done.reject(new MethodError('agent.turn_failed', 'The image was not ready in time')), LIMIT_MS);
       ({turn} = await this.#server.rpc('turn/start', {threadId: thread.id, input: [{type: 'text', text: ASK}], environments: []}));
       const data = await job.done.promise;
-      return {data, width: data.readUInt32BE(16), height: data.readUInt32BE(20), bytes: data.length};
+      return measured(data);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
@@ -136,17 +142,24 @@ export class Images {
     clearTimeout(timer);
   }
 
-  /**
-   * @param {{files: {read(path: string): Promise<Buffer>, check(path: string): Promise<void>, write(path: string, data: Buffer): Promise<void>}, prompt: string, references?: string[], out: string, transparentBackground?: boolean, signal?: AbortSignal}} options
-   *   files: with the rights of whoever asks
-   */
-  async drawTo({files, references = [], out, ...options}) {
-    if (references.length > MAX_REFERENCES) throw new MethodError('invalid_input', `At most ${MAX_REFERENCES} references`, {path: '/references'});
-    // An image takes a part of the subscription; do not draw one that cannot be saved.
-    await files.check(out);
-    const read = await Promise.all(references.map(async name => ({name, data: await files.read(name)})));
-    const {data, ...size} = await this.generate({...options, references: read});
-    await files.write(out, data);
-    return {path: out, ...size};
+  /** Draws from files into a file, with the rights of whoever asks. See drawFiles. */
+  async drawTo(options) {
+    const {data: _, ...result} = await drawFiles(image => this.generate(image), options);
+    return result;
   }
+}
+
+/**
+ * @param {(image: object) => Promise<{data: Buffer, width: number, height: number, bytes: number}>} generate
+ * @param {{files: {read(path: string, options: object): Promise<Buffer>, check(path: string): Promise<void>, write(path: string, data: Buffer): Promise<void>} | null, prompt: string, references?: string[], out?: string, transparentBackground?: boolean, signal?: AbortSignal}} options
+ */
+export async function drawFiles(generate, {files, references = [], out, ...options}) {
+  if (references.length > MAX_REFERENCES) throw new MethodError('invalid_input', `At most ${MAX_REFERENCES} references`, {path: '/references'});
+  for (const path of [...references, ...(out !== undefined ? [out] : [])]) if (!path.startsWith('/')) throw new MethodError('invalid_input', `${path} is not an absolute path`);
+  // An image takes a part of the subscription; do not draw one that cannot be saved.
+  if (out !== undefined) await files.check(out);
+  const read = await Promise.all(references.map(async name => ({name, data: await files.read(name, {limit: MAX_REFERENCE_BYTES})})));
+  const {data, ...size} = await generate({...options, references: read});
+  if (out !== undefined) await files.write(out, data);
+  return {data, ...(out !== undefined ? {path: out} : {}), ...size};
 }

@@ -395,3 +395,57 @@ test('an input that Codex does not take is named', async t => {
   await assert.rejects(w.send(a, 'x'.repeat(2 ** 20 + 1)), {code: 'agent.input_too_large'});
   await w.send(a, 'x'.repeat(2 ** 20));
 });
+
+// ---- Images
+
+const DRAWS = {...ACCESS, imagegen: true};
+const drawing = (body, last) => { const text = JSON.parse(last).content?.at(-1).text ?? ''; return text === 'draw' ? {call: {name: 'imagegen', namespace: 'mcp__images', args: {prompt: 'P', out: '/w/a.png'}}} : null; };
+const offered = request => request.tools.some(x => x.name === 'mcp__images');
+
+test('an agent draws with the lease of its session and sees only the path and the size', async t => {
+  const drawn = [], w = await world(t, {answer: drawing, draw: async (lease, args) => { drawn.push([lease, args]); return {path: args.out, width: 3, height: 2, bytes: 9}; }});
+  const s = await w.create({access: DRAWS});
+  assert.equal((await w.run(s, 'draw', {access: DRAWS})).output, 'ran');
+  assert.deepEqual(drawn, [['L', {prompt: 'P', out: '/w/a.png'}]]);
+  const answer = JSON.stringify(w.provider.requests.at(-1).input.at(-1));
+  assert.ok(answer.includes('/w/a.png') && /width/.test(answer) && !/base64/.test(answer), answer);
+});
+
+test('the switch for images counts from the next turn, both ways', async t => {
+  const w = await world(t, {draw: async () => ({})});
+  const s = await w.create();
+  const seen = [];
+  for (const access of [ACCESS, DRAWS, {...ACCESS, imagegen: false}, DRAWS]) { await w.run(s, 'x', {access}); seen.push(offered(w.provider.requests.at(-1))); }
+  assert.deepEqual(seen, [false, true, false, true]);
+});
+
+test('without a lease there is nothing to draw into', async t => {
+  const w = await world(t, {draw: async () => ({})});
+  const s = await w.create({access: DRAWS});
+  await w.run(s, 'x', {access: DRAWS});
+  await w.sessions.handoff(w.index.get(s));
+  const task = async lease => { await w.sessions.execute({input: 'x', lease, settings: {}, access: DRAWS}); return offered(w.provider.requests.at(-1)); };
+  assert.deepEqual([offered(w.provider.requests.at(-1)), await task(null), await task('L')], [false, false, true]);
+});
+
+test('an interrupted turn stops its image', async t => {
+  let started, stopped;
+  const drawingNow = new Promise(r => { started = r; }), gone = new Promise(r => { stopped = r; });
+  const w = await world(t, {answer: drawing, draw: (lease, args, signal) => new Promise((_, reject) => { signal.addEventListener('abort', () => { stopped(); reject(new Error('x')); }); started(); })});
+  const s = await w.create({access: DRAWS});
+  await w.send(s, 'draw', {access: DRAWS});
+  await drawingNow;
+  await w.sessions.interrupt({session: s});
+  await gone;
+});
+
+test('an image takes one of the turns of the account', async t => {
+  const w = await world(t, {limits: {maxActiveTurns: 1}});
+  const s = await w.create(), release = w.sessions.slot();
+  assert.throws(() => w.sessions.slot(), {code: 'agent.busy'});
+  await assert.rejects(w.send(s, 'x'), {code: 'agent.busy'});
+  release(); release();
+  await w.send(s, 'hold');
+  assert.throws(() => w.sessions.slot(), {code: 'agent.busy'});
+  await w.holding(); w.held[0]();
+});
