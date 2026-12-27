@@ -138,11 +138,22 @@ test('sessions of another lease or another owner do not exist here', async t => 
   assert.ok(!c.raw.join('').includes('SECRET') && !c.raw.join('').includes(w.foreign.lease));
 });
 
+test('the side pane reads a file with the rights of the lease', async t => {
+  const w = await world(t, {files: {'/w/notes.md': Buffer.from('# Привет')}}), c = await w.connect();
+  await w.resume(c);
+  w.asked.length = 0;
+  assert.deepEqual(await c.ok('fs/readFile', {path: '/w/notes.md'}), {dataBase64: Buffer.from('# Привет').toString('base64')});
+  const auth = join(w.home, 'codex/config.toml');
+  assert.match((await c.ask('fs/readFile', {path: auth})).error.message, /does not give access/);
+  for (const path of ['notes.md', '', undefined, 5]) assert.match((await c.ask('fs/readFile', {path})).error.message, /absolute path/, `${path}`);
+  assert.deepEqual(w.asked, []);
+});
+
 test('what a terminal has no use for is refused and never reaches Codex', async t => {
   const w = await world(t), c = await w.connect();
   await w.resume(c);
   w.asked.length = 0;
-  for (const method of ['getAuthStatus', 'account/logout', 'account/login/start', 'fuzzyFileSearch', 'config/value/write', 'command/exec', 'fs/readFile', 'fs/writeFile', 'environment/add', 'process/spawn', 'thread/delete', 'thread/archive', 'thread/revert', 'thread/inject_items', 'thread/environment/attach', 'thread/search', 'thread/queue/add', 'review/start', 'mcpServer/tool/call', 'toString', '__proto__', 'no/such'])
+  for (const method of ['getAuthStatus', 'account/logout', 'account/login/start', 'fuzzyFileSearch', 'config/value/write', 'command/exec', 'fs/writeFile', 'fs/readDirectory', 'fs/getMetadata', 'environment/add', 'process/spawn', 'thread/delete', 'thread/archive', 'thread/revert', 'thread/inject_items', 'thread/environment/attach', 'thread/search', 'thread/queue/add', 'review/start', 'mcpServer/tool/call', 'toString', '__proto__', 'no/such'])
     assert.equal((await c.ask(method, {threadId: w.s, path: '/etc/passwd'})).error?.code, -32601, method);
   assert.ok((await c.ask('config/batchWrite', {edits: [{keyPath: 'model_provider', value: 'x', mergeStrategy: 'replace'}]})).error);
   assert.ok((await c.ask('config/batchWrite', {edits: [{keyPath: 'model', value: 'x', mergeStrategy: 'replace'}, {keyPath: 'mcp_servers.x', value: {}, mergeStrategy: 'replace'}]})).error);

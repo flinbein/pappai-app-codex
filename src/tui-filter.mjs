@@ -222,6 +222,12 @@ export async function openFilter({sessions, server, index, row: {session: first,
       },
       'thread/compact/start': async ({threadId}) => { await sessions.compact(mine(threadId), access); return {}; },
 
+      // The side pane, which opens a link to a file. The app-server would read the disk of the main APP.
+      'fs/readFile': async ({path}) => {
+        if (!text(path) || !path.startsWith('/')) throw invalid('The file needs an absolute path');
+        return {dataBase64: (await readFile(path, {limit: MAX_REFERENCE_BYTES})).toString('base64')};
+      },
+
       'turn/start': async p => { const {turn} = await this.#send(p); return {turn: turnOf(turn)}; },
       'turn/steer': async p => {
         mine(p.threadId);
