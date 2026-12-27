@@ -93,6 +93,25 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 `pappai help APP --doc` describes every method.
 
+## In the terminal
+
+`agent.terminal` opens a session in the terminal program of Codex: a new one on a lease, or an existing one.
+
+```sh
+pappai call APP agent.terminal '{"lease": "LEASE_ID", "cwd": "/workspace/project"}' --tty
+pappai call APP agent.terminal '{"session": "SESSION_ID"}' --tty
+```
+
+It is the same session as in the methods: messages from both appear in one place, in every open window. A turn goes on when the window closes. The program runs in the sandbox of the lease, so `@` finds the files of the lease, and `!` commands do not run: ask the agent.
+
+- `/new` and `/fork` make sessions on the same lease, `/resume` opens the other sessions of that lease.
+- `/model` changes the model of this session only.
+- When it ends, Codex prints `codex resume SESSION_ID`. Here pass this ID to `agent.terminal`.
+- Images appear in a terminal that supports SIXEL, such as the one of the pappai panel, after `Ctrl+T`.
+- `/status` shows the e-mail address and the plan of the account.
+
+A new session needs `exec` and, in a profile, `delegate` of at least 1 in its lease.
+
 ## Images
 
 Agents have the tool `imagegen`. It draws from a description and up to five reference images and saves a PNG, reading and writing with the lease of the session; the agent gets the path and the size. A change of `imagegen` in the configuration counts from the next turn, also in existing sessions.
@@ -134,7 +153,8 @@ So keep one `AGENTS.md`, a `CLAUDE.md` with the line `@AGENTS.md` for Claude, an
 
 ## Limits
 
-- Terminals (`agent.setup`, `agent.console`) are planned.
+- The forms in a terminal (`agent.setup`, `agent.console`) are planned.
+- The terminal has no plan mode, does not edit earlier messages and signs nobody in or out.
 - Sub-agents, plugins and the connectors of ChatGPT are off.
 - When the APP restarts, a running turn ends as `failed` with `the app restarted`. The session goes on with the next message.
 - Codex keeps a `.codex` folder in the `HOME` of the lease. It is gone with the sandbox unless the lease opens that folder for writing.

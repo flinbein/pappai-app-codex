@@ -1,0 +1,163 @@
+// The real terminal program of Codex on a real terminal, in the sandbox of a lease.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
+import { PKGS, sleep, test, until, world } from './codex-world.ts';
+// @ts-ignore: comes with the image
+const { default: xterm } = await import(`${PKGS}/node_modules/@xterm/headless/lib-headless/xterm-headless.js`);
+
+function png() {
+  const chunk = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]), l = Buffer.alloc(4), c = Buffer.alloc(4); l.writeUInt32BE(data.length); c.writeUInt32BE(crc32(b)); return Buffer.concat([l, b, c]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(64, 0); head.writeUInt32BE(64, 4); head[8] = 8; head[9] = 2;
+  const rows = Buffer.concat(Array(64).fill(Buffer.from([0, ...Array(64).fill([255, 0, 0]).flat()])));
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** agent.terminal of an APP, as somebody. sixel: the terminal shows images. */
+function terminal(t, c, app, input, {sixel = false} = {}) {
+  const term = new xterm.Terminal({rows: 40, cols: 110, allowProposedApi: true});
+  const child = spawn('python3', [`${PKGS}/tests/terminal.py`, '40', '110', 'pappai', '--as', c.id, 'call', app, 'agent.terminal', JSON.stringify(input), '--tty'], {stdio: ['pipe', 'pipe', 'inherit']});
+  t.after(() => child.kill('SIGKILL'));
+  const w = {raw: '', code: undefined, type: s => child.stdin.write(s), kill: () => child.kill('SIGKILL')};
+  child.on('close', code => { w.code = code; });
+  child.stdout.on('data', d => { w.raw += d.toString('latin1'); term.write(d); });
+  term.onData(d => child.stdin.write(sixel ? d.replace('\x1b[?1;2c', '\x1b[?62;4;9;22c') : d));
+  w.screen = () => Array.from({length: term.rows}, (_, i) => term.buffer.active.getLine(term.buffer.active.viewportY + i)?.translateToString(true) ?? '').join('\n').replace(/(\n\s*){2,}/g, '\n');
+  w.see = async (what, ms = 20_000) => { try { return await until(`${what}`, () => { const s = w.screen(); return (typeof what === 'string' ? s.includes(what) : what.test(s)) && s; }, ms); } catch (e) { throw new Error(`${e.message} (code ${w.code})\n${w.screen()}`); } };
+  // The program takes a line that comes at once with its Enter for a pasted one.
+  w.send = async text => { w.type(text); await sleep(250); w.type('\r'); };
+  w.ready = () => w.see(/gpt-\S+.*\//);
+  w.end = () => until('the end', () => w.code !== undefined);
+  return w;
+}
+
+for (const kind of ['the main APP', 'a profile']) test(`a new session in the terminal of ${kind}`, async t => {
+  const w = await world(t), main = await w.main(), app = kind === 'a profile' ? (await w.profile('p', main)).id : main;
+  const c = await w.caller('c', app), x = terminal(t, c, app, {lease: c.lease, cwd: c.project, title: 'Mine'});
+  await x.ready();
+  await x.send('run echo from-terminal > out.txt; id -u; env; ls -la /tmp /run');
+  await x.see('ran');
+  assert.equal(readFileSync(join(c.project, 'out.txt'), 'utf8'), 'from-terminal\n');
+  const [session, ...more] = (await c.call('agent.session.list')).sessions;
+  assert.deepEqual([session.title, more], ['Mine', []]);
+  await until('the event', () => c.events('agent.session.turn.output').some(e => e.data.session === session.session));
+  await x.send('/quit');
+  await x.end();
+  assert.equal(x.code, 0, x.screen());
+  // The session goes on without its window, and opens again.
+  await c.run(session.session, 'second');
+  const again = terminal(t, c, app, {session: session.session});
+  await again.see('re:second');
+});
+
+test('a connection that is missing is named before the program, and an APP that stops ends the window', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main, {mcp: [{node: main}]}), c = await w.caller('c', p.id), x = terminal(t, c, p.id, {lease: c.lease, cwd: c.project});
+  await x.see('is not available: Give this APP the permission');
+  await x.ready();
+  await w.own(main, '$.lifecycle.stop');
+  await x.end();
+});
+
+test('errors keep their codes', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  for (const [app, input, message] of [[p.id, {}, 'Give `session`'], [p.id, {session: 'none'}, 'No such session'], [p.id, {lease: p.lease}, 'lease']]) {
+    const x = terminal(t, c, app, input);
+    await x.end();
+    assert.notEqual(x.code, 0);
+    assert.match(x.screen(), new RegExp(message));
+  }
+  const d = await w.caller('d', p.id, {lease: {delegate: 0}}), closed = terminal(t, d, p.id, {lease: d.lease});
+  await closed.end();
+  assert.match(closed.screen(), /lease_delegate/);
+  await w.own(main, '$.lifecycle.stop');
+  const x = terminal(t, c, p.id, {lease: c.lease});
+  await x.end();
+  assert.notEqual(x.code, 0);
+});
+
+test('images are drawn where the terminal shows them', async t => {
+  const w = await world(t, {answer: (_, last) => last.includes('_output') ? {text: 'seen'} : {call: {name: 'view_image', args: {path: `${JSON.parse(last).content.at(-1).text}/a.png`}}}}), main = await w.main();
+  for (const sixel of [true, false]) {
+    const c = await w.caller(`c${sixel}`, main);
+    writeFileSync(join(c.project, 'a.png'), png());
+    const x = terminal(t, c, main, {lease: c.lease, cwd: c.project}, {sixel});
+    await x.ready();
+    await x.send(c.project);
+    await x.see('seen');
+    x.type('\x14');
+    if (sixel) await until('the image', () => /\x1bP[0-9;]*q/.test(x.raw)); else await sleep(1500);
+    assert.equal(/\x1bP[0-9;]*q/.test(x.raw), sixel);
+  }
+});
+
+test('@ finds the files of the lease, ! and /model stay in the session', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main), config = join(w.dir, 'main', '.pappai-codex', main, 'codex', 'config.toml'), before = readFileSync(config, 'utf8');
+  mkdirSync(join(c.project, 'deep')); writeFileSync(join(c.project, 'deep', 'needle-file.txt'), 'x');
+  const x = terminal(t, c, main, {lease: c.lease, cwd: c.project});
+  await x.ready();
+  x.type('@needle');
+  await x.see('needle-file.txt');
+  x.type('\t'); await sleep(200);
+  await x.send(' look');
+  await x.see(/re:.*needle-file/);
+  await x.send('!id');
+  await x.see('Commands with ! do not run here');
+  await x.send('hello again');
+  await x.see('re:hello again');
+  await x.send('/model');
+  await x.see(/Select Model/);
+  x.type('\x1b[B'); await sleep(200); x.type('\r'); await sleep(500); x.type('\r'); 
+  const [{session}] = (await c.call('agent.session.list')).sessions;
+  await until('the setting', async () => { const {settings} = await c.call('agent.session.get', {session}); return settings.model && settings.model !== 'gpt-5.4'; }, 5000).catch(e => { throw new Error(`${e.message}\n${x.screen()}`); });
+  assert.equal(readFileSync(config, 'utf8'), before);
+});
+
+test('/new, /fork and /resume go to other sessions of the same lease', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main), d = await w.caller('d', main);
+  await d.run(await d.create({title: 'FOREIGN'}), 'foreign talk');
+  const x = terminal(t, c, main, {lease: c.lease, cwd: c.project});
+  const list = async () => (await c.call('agent.session.list')).sessions.filter(s => s.title !== 'FOREIGN');
+  await x.ready();
+  await x.send('one'); await x.see('re:one');
+  const [first] = await list();
+  await x.send('/new'); await until('a session', async () => (await list()).length === 2); await sleep(1000);
+  await x.send('two'); await x.see('re:two');
+  await x.send('/fork'); await until('a copy', async () => (await list()).length === 3); await sleep(1000);
+  await x.send('three'); await x.see('re:three');
+  await x.send('/resume');
+  const picker = await x.see(/one/);
+  assert.ok(!picker.includes('oreign'), picker);
+  x.type('one'); await sleep(700); x.type('\r');
+  await x.see('re:one'); await sleep(700);
+  await x.send('four'); await x.see('re:four');
+  const {items} = await c.call('agent.session.history', {session: first.session});
+  assert.deepEqual(items.filter(i => i.role === 'user').map(i => i.text), ['one', 'four']);
+});
+
+test('the lease sees nothing of the main APP or of the window, and the window leaves nothing', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main), tmp = join(w.ctx.config.paths.tmp, main);
+  const x = terminal(t, c, main, {lease: c.lease, cwd: c.project});
+  await x.ready();
+  const [{session}] = (await c.call('agent.session.list')).sessions;
+  assert.equal(readdirSync(join(tmp, 'codex-windows')).length, 1);
+  await c.run(session, `run ls -laR /tmp /run; find / -name 'auth.jso[n]' -o -name 'app-server-contro[l]*' -o -name 'sessions.sqlit[e]' 2>/dev/null; for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; done`);
+  const out = w.printed();
+  assert.ok(!/auth\.json|sessions\.sqlite|app-server-control|[0-9a-f]{64}/.test(out), out);
+  // Two windows at once, on one lease.
+  const y = terminal(t, c, main, {session});
+  await y.ready();
+  await y.send('both'); await x.see('re:both');
+  await c.run(session, 'from a method'); await x.see('re:from a method'); await y.see('re:from a method');
+  // A turn goes on without the window that began it.
+  await y.send('run sleep 2; echo late > late.txt');
+  await until('the turn', async () => !!(await c.call('agent.session.get', {session})).turn);
+  y.kill(); await y.end();
+  await until('the file', () => existsSync(join(c.project, 'late.txt')));
+  await until('one window', () => readdirSync(join(tmp, 'codex-windows')).length === 1);
+  // Closing the lease ends the windows.
+  await w.own(c.lease, '$.node.delete');
+  await x.end();
+  await until('nothing left', () => readdirSync(join(tmp, 'codex-windows')).length === 0);
+});

@@ -1,5 +1,6 @@
 // The APP's manifest: the same for the APP with the account and for its profiles.
 import { agentFeatures } from '@flinbein/pappai-agent-kit/contract';
+import { terminalHandler } from '@flinbein/pappai-agent-kit/terminal';
 import { MAX_REFERENCES } from './images.mjs';
 
 const empty = {type: 'object', additionalProperties: false, properties: {}};
@@ -9,9 +10,9 @@ const empty = {type: 'object', additionalProperties: false, properties: {}};
  * @param {string} node the path of Node
  */
 export const manifest = (root, node) => ({
-  handlers: {main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
+  handlers: {terminal: terminalHandler(node, `${root}/src/terminal/main.mjs`), main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
   features: {
-    ...agentFeatures({title: 'Codex', imagegen: true}),
+    ...agentFeatures({title: 'Codex', imagegen: true, terminal: 'terminal'}),
     'codex.login.start': {type: 'method', handler: 'main', schema: {input: empty}, description: 'Sign in with a ChatGPT subscription: open `url` and enter `userCode`. `agent.status.changed` tells the end. Replaces the account of another APP.'},
     'codex.logout': {type: 'method', handler: 'main', schema: {input: empty}, description: 'Sign out. The sessions stay.'},
     'codex.imagegen': {type: 'method', handler: 'main', description: 'Generate an image and save it as PNG in `out`, or send it to stdout. Takes up to a few minutes.', timeoutMs: null, streams: {stdout: 'optional'},

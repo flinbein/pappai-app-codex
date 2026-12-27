@@ -8,6 +8,7 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 | `exec-bridge.mjs` | the working environment of a session |
 | `mcp-gateway.mjs` | the MCP connections of a session |
 | `images.mjs`, `image-server.mjs`, `imagegen.mjs` | drawing; the tool of the agents; the methods for other callers |
+| `terminal/launch.mjs`, `terminal/main.mjs` | the terminal program in the sandbox of a lease; the process of one call |
 | `tui-filter.mjs` | what the terminal program of Codex may ask |
 | `project.mjs`, `instructions.mjs` | instructions and skills |
 | `sessions.mjs`, `read.mjs`, `history.mjs` | turns; reads without loading a session |
@@ -43,6 +44,10 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 **The terminal of Codex talks to a filter, never to the app-server.** The program runs in the sandbox of the lease, so its messages may be forged. `tui-filter.mjs` answers only the requests that it lists, only for sessions with the lease and the owner of its window, and copies parameters by name. Turns go through `Sessions` like those of other callers. The app-server would read a `localImage` from the disk of the main APP, so the filter reads it with the lease and sends the bytes. Cursors of the history name a session too and are checked.
 
 **What the terminal needs to be told** (Codex 0.180): an environment named `local`, else it shows no images and reads no files; the same rights in every answer, else it refuses `/fork`; an answer and a failed turn for `!command`, since an error ends it and silence lets it wait for ever; no parents in `thread/list`, else it takes the sessions for sub-agents.
+
+**The terminal takes the filter for its own daemon.** Only then does it read files and show images itself. It recognises one by a link in `CODEX_HOME` to a socket named by the hash of the link's path, in `/tmp/codex-daemon-UID`. The main APP prepares both folders in its own `/tmp` and lends them to the one process with `--forward-holder`, so no other process of the lease sees the socket: there `/tmp/codex-daemon-0` is empty.
+
+**Leaving in the first five seconds takes until they are over** when the lease has no network. At its start Codex asks GitHub for announcements, probably the cause; no setting turns it off.
 
 **Tests cannot reach the real generator.** It belongs to OpenAI and a stand-in for the model does not get it, so the tests add a tool of the same name (`test/fake-generator.mjs`). Check a new version of Codex with a real subscription.
 

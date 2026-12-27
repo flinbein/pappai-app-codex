@@ -7,6 +7,7 @@ import { createAgent } from '@flinbein/pappai-agent-kit/agent';
 import { ConfigStore, validateConfig } from '@flinbein/pappai-agent-kit/config';
 import { leaseFiles } from '@flinbein/pappai-agent-kit/files';
 import { createRuntime, MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { serveTerminals } from '@flinbein/pappai-agent-kit/terminal';
 import { startBackend } from './backend.mjs';
 import { imagegenMethods } from './imagegen.mjs';
 import { manifest } from './manifest.mjs';
@@ -23,8 +24,8 @@ const own = {
   'codex.login.start': () => agent.signIn(({account}) => account.start()),
   'codex.logout': async () => { if (config.get().config.account !== 'self') throw new MethodError('not_logged_in', 'This APP is not signed in'); return (await agent.local()).account.logout(); },
 };
-let agent, config;
-const names = Object.entries(manifest('', '').features).filter(([, f]) => f.type === 'method').map(([name]) => name);
+let agent, config, terminals;
+const names = Object.entries(manifest('', '').features).filter(([, f]) => f.type === 'method' && f.handler === 'main').map(([name]) => name);
 const runtime = createRuntime({
   methods: Object.fromEntries(names.map(name => [name, async (input, ctx) => { await started.promise; return (own[name] ?? agent.methods[name])(input, ctx); }])),
   onEvent: event => void started.promise.then(() => agent.onEvent(event)),
@@ -42,6 +43,7 @@ try {
     startBackend: (publish, limits) => startBackend({runtime, home, publish, limits, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
   Object.assign(own, imagegenMethods({agent, config, leaseFiles}));
+  terminals = await serveTerminals({agent, log});
   started.resolve();
   await agent.start();
 } catch (e) {
@@ -49,5 +51,6 @@ try {
   started.reject(new MethodError('home_unavailable', `This APP keeps its sign-in and sessions in $HOME and cannot use ${homedir()}: ${e.message}`));
 }
 await runtime.closed;
+await terminals?.close();
 await agent?.stop();
 process.exit(0);

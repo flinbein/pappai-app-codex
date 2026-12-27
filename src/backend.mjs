@@ -11,6 +11,7 @@ import { createProject } from './project.mjs';
 import { createReads } from './read.mjs';
 import { AppServer } from './server.mjs';
 import { Sessions } from './sessions.mjs';
+import { clearWindows, openTerminal } from './terminal/launch.mjs';
 
 /** Threads without a session: deleted ones that a fork still needed, and those of an APP that died while it made them. */
 async function strays(server, index) {
@@ -40,6 +41,7 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
     try { return await images.drawTo({...args, files, signal}); } finally { files.close(); }
   };
   const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), log});
+  clearWindows();
   account.onChange(onStatus);
   await server.ready;
   sessions.recover();
@@ -47,6 +49,13 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
   return {
     server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
+    async openTerminal({row, access}) {
+      const files = await leaseFiles(row.lease);
+      try {
+        const {close, ...window} = await openTerminal({row, access, sessions, server, index, readFile: files.read, log});
+        return {...window, close: async () => { await close(); files.close(); }};
+      } catch (e) { files.close(); throw e; }
+    },
     async stop(options) { await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };
 }
