@@ -8,6 +8,7 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 | `exec-bridge.mjs` | the working environment of a session |
 | `mcp-gateway.mjs` | the MCP connections of a session |
 | `images.mjs`, `image-server.mjs`, `imagegen.mjs` | drawing; the tool of the agents; the methods for other callers |
+| `tui-filter.mjs` | what the terminal program of Codex may ask |
 | `project.mjs`, `instructions.mjs` | instructions and skills |
 | `sessions.mjs`, `read.mjs`, `history.mjs` | turns; reads without loading a session |
 
@@ -38,6 +39,10 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 **The image tool is an MCP server inside the gateway**, not a dynamic tool: dynamic tools are fixed when a thread is made, and the switch in the configuration must count for existing sessions. The name `images` is reserved like `pappai`; a foreign server of that name becomes `images_2`, and where a session already has a foreign `images`, ours is the one that gives way.
 
 **A profile reads and writes the files of `codex.imagegen` itself** and sends the main APP their bytes with `account.imagegen`: the lease of a call cannot be passed on. The switch of the main APP does not count for its profiles.
+
+**The terminal of Codex talks to a filter, never to the app-server.** The program runs in the sandbox of the lease, so its messages may be forged. `tui-filter.mjs` answers only the requests that it lists, only for sessions with the lease and the owner of its window, and copies parameters by name. Turns go through `Sessions` like those of other callers. The app-server would read a `localImage` from the disk of the main APP, so the filter reads it with the lease and sends the bytes. Cursors of the history name a session too and are checked.
+
+**What the terminal needs to be told** (Codex 0.180): an environment named `local`, else it shows no images and reads no files; the same rights in every answer, else it refuses `/fork`; an answer and a failed turn for `!command`, since an error ends it and silence lets it wait for ever; no parents in `thread/list`, else it takes the sessions for sub-agents.
 
 **Tests cannot reach the real generator.** It belongs to OpenAI and a stand-in for the model does not get it, so the tests add a tool of the same name (`test/fake-generator.mjs`). Check a new version of Codex with a real subscription.
 

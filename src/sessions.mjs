@@ -10,6 +10,9 @@ import { RESTARTED, errorText } from './read.mjs';
 const CHANGED_MS = 150, PREVIEW = 200;
 const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'failed'};
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
+/** A message is a text, or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
+const itemsOf = input => typeof input === 'string' ? [{type: 'text', text: input}] : input;
+const previewOf = input => [...itemsOf(input).map(i => i.text ?? '').join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
 const isFinal = item => item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer');
 
 /** @typedef {{mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean, imagegen?: boolean}} Access  what the APP that is called adds to a session */
@@ -18,6 +21,8 @@ export class Sessions {
   #o; #live = new Map(); #queues = new Map(); #generation = 0; #slots = 0; #leftovers = new Set(); #stopped = false;
   // Messages on their way to a turn: {stop} is set when somebody stops the turn before it has an ID.
   #sending = new Map();
+  // How many windows show a session; it stays loaded for them.
+  #held = new Map();
   // Tasks without a session: {lease, failure, stop()}.
   #tasks = new Set();
 
@@ -126,7 +131,7 @@ export class Sessions {
 
   #rest(live) {
     clearTimeout(live.idle);
-    if (live.hidden) return;
+    if (live.hidden || this.#held.has(live.session)) return;
     live.idle = setTimeout(() => void this.#queue(live.session, () => { if (!live.turn && this.#live.get(live.session) === live) return this.#unload(live); }).catch(() => {}), this.#o.idleMs);
     live.idle.unref();
   }
@@ -209,13 +214,13 @@ export class Sessions {
   }
 
   /** Starts a turn; a slot is held until Codex has answered. */
-  async #start(live, settings, input, outputSchema) {
+  async #start(live, settings, input, {outputSchema, clientId} = {}) {
     this.#running();
     this.#free();
     this.#slots++;
     try {
       await live.env?.ensure();
-      const {turn} = await this.#o.server.rpc('turn/start', {threadId: live.session, input: [{type: 'text', text: input}], environments: live.env ? [live.env.selection] : [], sandboxPolicy: {type: 'externalSandbox'},
+      const {turn} = await this.#o.server.rpc('turn/start', {threadId: live.session, input: itemsOf(input), ...(clientId ? {clientUserMessageId: clientId} : {}), environments: live.env ? [live.env.selection] : [], sandboxPolicy: {type: 'externalSandbox'},
         ...(settings.model ? {model: settings.model} : {}), ...(settings.effort ? {effort: settings.effort} : {}), ...(outputSchema ? {outputSchema} : {})});
       this.#begin(live, turn.id);
       if (this.#sending.get(live.session)?.stop) await this.interrupt(live);
@@ -263,7 +268,7 @@ export class Sessions {
       try { return await this.#send(row, message); } finally { this.#sending.delete(row.session); }
     });
   }
-  async #send({session}, {input, turn, access}) {
+  async #send({session}, {input, turn, access, clientId}) {
     const row = this.#o.index.get(session);
     if (!row) throw new MethodError('agent.session_not_found', 'No such session');
     await this.#o.readLease(row.lease);
@@ -272,7 +277,7 @@ export class Sessions {
     if (live?.turn) {
       if (turn === 'new') throw new MethodError('agent.busy', 'A turn is running', {turn: live.turn.id});
       const {id, done} = live.turn;
-      try { await this.#o.server.rpc('turn/steer', {threadId: session, expectedTurnId: id, input: [{type: 'text', text: input}]}); return {turn: id, started: false}; } catch (e) {
+      try { await this.#o.server.rpc('turn/steer', {threadId: session, expectedTurnId: id, input: itemsOf(input), ...(clientId ? {clientUserMessageId: clientId} : {})}); return {turn: id, started: false}; } catch (e) {
         if (!/no active turn|expected active turn/.test(e.message)) throw e;
         if (turn !== undefined) throw new MethodError('agent.turn_ended', 'The turn has ended');
       }
@@ -283,8 +288,8 @@ export class Sessions {
       if (size >= this.#o.limits().maxSessionSize) throw new MethodError('agent.session_too_large', 'The session is too large. Start a new one from agent.session.handoff'); }
     this.#free();
     live = await this.#load(row, access);
-    const id = await this.#start(live, row.settings, input);
-    if (row.preview === null) this.#o.index.update(session, {preview: [...input.trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('')});
+    const id = await this.#start(live, row.settings, input, {clientId});
+    if (row.preview === null) this.#o.index.update(session, {preview: previewOf(input)});
     return {turn: id, started: true};
   }
 
@@ -312,6 +317,45 @@ export class Sessions {
     }
   }
 
+  /** Loads a session and keeps it loaded, for a window that shows it. Returns the function that lets it go. */
+  async attach({session}, access) {
+    this.#held.set(session, (this.#held.get(session) ?? 0) + 1);
+    let held = true;
+    const detach = () => {
+      if (!held) return;
+      held = false;
+      const left = this.#held.get(session) - 1;
+      if (left) { this.#held.set(session, left); return; }
+      this.#held.delete(session);
+      const live = this.#live.get(session);
+      if (live && !live.turn) this.#rest(live);
+    };
+    try {
+      await this.#queue(session, async () => {
+        const row = this.#o.index.get(session);
+        if (!row) throw new MethodError('agent.session_not_found', 'No such session');
+        await this.#o.readLease(row.lease);
+        const live = await this.#load(row, access);
+        clearTimeout(live.idle);
+      });
+    } catch (e) { detach(); throw e; }
+    return detach;
+  }
+
+  /** Replaces the history that the model sees by a summary, in a turn of its own. */
+  compact({session}, access) {
+    return this.#queue(session, async () => {
+      const row = this.#o.index.get(session);
+      if (!row) throw new MethodError('agent.session_not_found', 'No such session');
+      await this.#o.readLease(row.lease);
+      const running = this.#live.get(session)?.turn;
+      if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
+      this.#free();
+      await this.#load(row, access);
+      await this.#o.server.rpc('thread/compact/start', {threadId: session});
+    });
+  }
+
   async rename(row, title) {
     await this.#o.server.rpc('thread/name/set', {threadId: row.session, name: title || '-'});
     this.#o.index.update(row.session, {title});
@@ -319,6 +363,8 @@ export class Sessions {
   }
   async set(row, settings) {
     this.#o.index.update(row.session, {settings: sessionSettings(row.settings, settings)});
+    // For the terminals that show it; the next turn takes the settings from the index.
+    if (this.#live.get(row.session)?.generation === this.#generation) await this.#o.server.rpc('thread/settings/update', {threadId: row.session, ...settings}).catch(e => this.#o.log(`the settings of a session were not shown: ${e.code}`));
     this.#o.publish(row.owner, 'sessions.changed', {session: row.session, change: 'updated'});
   }
 
@@ -408,7 +454,7 @@ export class Sessions {
       const {thread} = await this.#o.server.rpc(method, {cwd: this.#o.server.emptyDir, ephemeral: true, ...params});
       this.#adopt(live, thread.id);
       if (task.failure) throw task.failure;
-      const id = await this.#start(live, settings, input, outputSchema);
+      const id = await this.#start(live, settings, input, {outputSchema});
       const stop = () => void this.interrupt({session: thread.id}).catch(() => {});
       task.stop = stop;
       signal?.addEventListener('abort', stop, {once: true});

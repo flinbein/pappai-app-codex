@@ -31,7 +31,7 @@ export function codexBinary() {
 /** Tokens in the text of an error, whatever wrote it. */
 export const redact = text => String(text).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
 
-/** Emits the notifications of the server by their method (`error` as `turn/error`: an emitter throws an `error` that nobody hears), `lost` when it went away and `back` when a new one is ready. */
+/** Emits the notifications of the server by their method (`error` as `turn/error`: an emitter throws an `error` that nobody hears), each also as `notification` (method, params), `lost` when it went away and `back` when a new one is ready. */
 export class AppServer extends EventEmitter {
   #child = null; #pending = new Map(); #id = 0; #stopped = false; #attempt = 0; #timer; #ready; #home; #command; #delays; #log;
 
@@ -92,7 +92,7 @@ export class AppServer extends EventEmitter {
     let m;
     try { m = JSON.parse(line); } catch { return; }
     if (m.method !== undefined && m.id !== undefined) { void this.#asked(m); return; }
-    if (m.method !== undefined) { this.emit(m.method === 'error' ? 'turn/error' : m.method, m.params); return; }
+    if (m.method !== undefined) { this.emit(m.method === 'error' ? 'turn/error' : m.method, m.params); this.emit('notification', m.method, m.params); return; }
     const p = this.#pending.get(m.id);
     if (!p) return;
     this.#pending.delete(m.id);

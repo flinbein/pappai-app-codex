@@ -22,7 +22,7 @@ const TOOLS = [
 ];
 
 /** The file extension of an image by its first bytes. */
-function imageType(data) {
+export function imageType(data) {
   if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'png';
   if (data.subarray(0, 3).toString('hex') === 'ffd8ff') return 'jpg';
   if (data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';

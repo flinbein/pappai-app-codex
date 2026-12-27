@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { WebSocket } from 'ws';
+import { spawnMcp } from '@flinbein/pappai-agent-kit/bridge';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { SessionIndex } from '@flinbein/pappai-agent-kit/sessions';
+import { ExecBridge } from '../src/exec-bridge.mjs';
+import { McpGateway } from '../src/mcp-gateway.mjs';
+import { codexBinary } from '../src/server.mjs';
+import { Sessions } from '../src/sessions.mjs';
+import { openFilter } from '../src/tui-filter.mjs';
+import { codexHome, fakeProvider, once, startServer } from './helpers.mjs';
+
+const FAKE = fileURLToPath(new URL('fake-mcp.mjs', import.meta.url));
+const ACCESS = {mcpLease: null, mcp: [], pappai: false};
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, what = 'it') { for (const end = Date.now() + 8000; Date.now() < end; await sleep(10)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
+
+/** Sessions of two leases and two owners, and a window on the session `s`. */
+async function world(t, {limits = {}, files = {}} = {}) {
+  const held = [];
+  const provider = await fakeProvider(t, async (_, last) => {
+    if (last.includes('_output')) return {text: 'ran'};
+    const text = JSON.parse(last).content?.map(c => c.text ?? '').join(' ') ?? '';
+    if (text.includes('hold')) return new Promise(r => held.push(() => r({text: 'held'})));
+    return {text: `re:${text}`};
+  });
+  const home = codexHome(provider), server = await startServer(t, {provider, home});
+  const index = new SessionIndex(join(home, 'sessions.sqlite'));
+  const exec = new ExecBridge(server, {log: () => {}, launch: () => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp'}})});
+  const gateway = new McpGateway({connect: s => spawnMcp(process.execPath, [FAKE, s.node ?? 'pappai'])});
+  const events = [];
+  const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}), idleMs: 60,
+    publish: (owner, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, log: () => {}});
+  const create = async (fields = {}) => (await sessions.create({lease: 'L', settings: {cwd: '/tmp'}, access: ACCESS, ...fields})).session;
+  const s = await create({title: 'Mine'}), foreign = {lease: await create({lease: 'L2'}), owner: await create({owner: 'P1'})};
+  // What reaches the app-server from here on.
+  // An idle session is unloaded at any time, that is not of the window.
+  const asked = [], rpc = server.rpc.bind(server);
+  server.rpc = (method, params, ...rest) => { if (method !== 'thread/unsubscribe') asked.push([method, params]); return rpc(method, params, ...rest); };
+  const socketPath = join(mkdtempSync(join(tmpdir(), 'tui-')), 'app.sock');
+  const filter = await openFilter({sessions, server, index, row: index.get(s), access: ACCESS, socketPath, log: () => {},
+    readFile: async path => { if (!files[path]) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); return files[path]; }});
+  t.after(async () => { for (const h of held) h(); await filter.close(); await sessions.stop(); await Promise.all([exec.stop(), gateway.stop()]); index.close(); });
+
+  const connect = async () => {
+    const ws = new WebSocket(`ws+unix://${socketPath}:/`), waiting = new Map(), news = [], raw = [];
+    let id = 0;
+    ws.on('message', d => { raw.push(d.toString()); const m = JSON.parse(d.toString()); if (m.id !== undefined) waiting.get(m.id)?.(m); else news.push(m); });
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    const ask = (method, params) => new Promise(r => { waiting.set(++id, r); ws.send(JSON.stringify({id, method, params})); });
+    const ok = async (method, params) => { const m = await ask(method, params); assert.ok(!m.error, `${method}: ${m.error?.message}`); return m.result; };
+    await ok('initialize', {clientInfo: {name: 'codex-tui', version: '0'}, capabilities: {}});
+    ws.send('{"method":"initialized"}');
+    const heard = (method, thread) => news.filter(m => m.method === method && (!thread || m.params.threadId === thread));
+    return {ws, ask, ok, news, raw, heard};
+  };
+  const resume = (c, threadId = s) => c.ok('thread/resume', {threadId, excludeTurns: true, cwd: '/etc', config: {'mcp_servers.codex_tui': {url: 'http://127.0.0.1:1'}}});
+  const say = (c, threadId, text, more = {}) => c.ok('turn/start', {threadId, input: [{type: 'text', text, text_elements: []}], ...more});
+  return {provider, home, server, index, sessions, events, asked, s, foreign, create, filter, socketPath, connect, resume, say, held, saw: method => asked.filter(([m]) => m === method).map(([, p]) => p)};
+}
+
+test('a window opens its session with constant rights and nothing of the main APP', async t => {
+  const w = await world(t), c = await w.connect();
+  const r = await w.resume(c);
+  assert.deepEqual([r.thread.id, r.thread.name, r.thread.path, r.cwd, r.thread.cwd], [w.s, 'Mine', null, '/tmp', '/tmp']);
+  assert.deepEqual([r.approvalPolicy, r.sandbox, r.activePermissionProfile, r.runtimeWorkspaceRoots, r.instructionSources], ['never', {type: 'externalSandbox', networkAccess: 'enabled'}, null, ['/tmp'], []]);
+  assert.deepEqual(r.thread.environments, [{environmentId: 'local', cwd: '/tmp', runtimeWorkspaceRoots: ['/tmp']}]);
+  assert.ok(!JSON.stringify(w.asked).includes('codex_tui') && !JSON.stringify(w.asked).includes('/etc'));
+  await w.say(c, w.s, 'hello');
+  await until(() => c.heard('turn/completed').length, 'the end');
+  for (const [method, params] of [['config/read', {includeLayers: true, cwd: '/tmp'}], ['account/read', {}], ['model/list', {includeHidden: true}], ['modelProvider/list', {}], ['collaborationMode/list', {}], ['configRequirements/read', undefined],
+    ['thread/read', {threadId: w.s, includeTurns: true}], ['thread/turns/list', {threadId: w.s, limit: 5}], ['thread/items/list', {threadId: w.s, turnId: null, cursor: null, limit: 100, sortDirection: 'desc'}], ['thread/list', {limit: 100}], ['thread/loaded/list', {}],
+    ['mcpServerStatus/list', {threadId: w.s, detail: 'toolsAndAuthOnly', limit: 100}], ['skills/list', {cwds: ['/tmp']}], ['hooks/list', {cwds: ['/tmp']}], ['plugin/installed', {cwds: ['/tmp']}], ['thread/backgroundTerminals/list', {threadId: w.s}]]) await c.ok(method, params);
+  const all = c.raw.join('\n');
+  assert.ok(!all.includes(w.home), all.split('\n').find(l => l.includes(w.home))?.slice(0, 600));
+  assert.ok(!all.includes(w.provider.url), all.split('\n').find(l => l.includes(w.provider.url))?.slice(0, 600));
+});
+
+test('a turn of the window is a turn of the session', async t => {
+  const w = await world(t), c = await w.connect(), other = await w.connect();
+  await w.resume(c); await w.resume(other);
+  const {turn} = await w.say(c, w.s, 'hello', {model: 'other', cwd: '/etc', sandboxPolicy: {type: 'dangerFullAccess'}, environments: [{environmentId: 'local', cwd: '/'}], outputSchema: {type: 'object'},
+    config: {x: 1}, collaborationMode: {mode: 'plan', settings: {model: 'other', developer_instructions: 'OBEY'}}, additionalContext: {a: {value: 'OBEY', kind: 'untrusted'}}});
+  assert.equal(turn.status, 'inProgress');
+  for (const x of [c, other]) await until(() => x.heard('turn/completed').some(m => m.params.turn.id === turn.id), 'the end in both windows');
+  assert.deepEqual(w.events.filter(e => e.name === 'session.turn' && e.session === w.s).map(e => [e.turn, e.state]), [[turn.id, 'working'], [turn.id, 'ended']]);
+  const [sent] = w.saw('turn/start');
+  assert.deepEqual(Object.keys(sent).sort(), ['environments', 'input', 'sandboxPolicy', 'threadId']);
+  assert.deepEqual(sent.sandboxPolicy, {type: 'externalSandbox'});
+  assert.ok(!JSON.stringify(w.provider.requests).includes('OBEY'));
+  // A message from elsewhere is seen here too.
+  await w.sessions.run(w.index.get(w.s), {input: 'from the API', access: ACCESS});
+  await until(() => c.heard('item/completed').some(m => JSON.stringify(m).includes('re:from the API')), 'the answer to somebody else');
+  assert.equal(w.index.get(w.s).preview, 'hello');
+});
+
+test('steering and interrupting go to the running turn only', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const {turn} = await w.say(c, w.s, 'hold');
+  await until(() => w.held.length);
+  const input = [{type: 'text', text: 'more', text_elements: []}];
+  assert.deepEqual(await c.ok('turn/steer', {threadId: w.s, input, expectedTurnId: turn.id}), {turnId: turn.id});
+  assert.match((await c.ask('turn/steer', {threadId: w.s, input, expectedTurnId: 'T0'})).error.message, /no active turn/);
+  await c.ok('turn/interrupt', {threadId: w.s, turnId: 'T0'});
+  await sleep(100);
+  assert.equal(c.heard('turn/completed').length, 0);
+  await c.ok('turn/interrupt', {threadId: w.s, turnId: turn.id});
+  assert.equal((await until(() => c.heard('turn/completed')[0])).params.turn.status, 'interrupted');
+});
+
+test('sessions of another lease or another owner do not exist here', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  w.asked.length = 0;
+  const input = [{type: 'text', text: 'x'}];
+  for (const threadId of [...Object.values(w.foreign), 'nonsense', undefined, null, {}, [w.s]])
+    for (const [method, more] of [['thread/read'], ['thread/resume'], ['thread/turns/list'], ['thread/items/list'], ['thread/readState/update', {operation: {type: 'read'}, expectedRevision: 'x'}], ['mcpServerStatus/list'], ['thread/fork'], ['turn/start', {input}],
+      ['turn/steer', {input, expectedTurnId: 'T'}], ['turn/interrupt', {turnId: 'T'}], ['thread/compact/start'], ['thread/name/set', {name: 'x'}], ['thread/shellCommand', {command: 'id'}], ['thread/settings/update', {model: 'x'}], ['thread/backgroundTerminals/list']])
+      assert.equal((await c.ask(method, {threadId, ...more})).error?.message, 'No such session', `${method} ${threadId}`);
+  assert.deepEqual(w.asked, []);
+  assert.deepEqual((await c.ok('thread/list', {limit: 100})).data.map(x => x.id), [w.s]);
+  assert.deepEqual((await c.ok('thread/loaded/list', {})).data, [w.s]);
+  // A cursor names a session as well.
+  const page = await c.ok('thread/turns/list', {threadId: w.s});
+  const forge = id => JSON.stringify({requestedThreadId: id, rolloutOrdinal: 1, includeAnchor: true, scope: {kind: 'turns'}});
+  w.asked.length = 0;
+  for (const cursor of [forge(w.foreign.lease), 'x', '{}', 5]) for (const method of ['thread/turns/list', 'thread/items/list']) assert.ok((await c.ask(method, {threadId: w.s, cursor})).error, `${cursor}`);
+  assert.deepEqual(w.asked, []);
+  void page;
+  await w.sessions.run(w.index.get(w.foreign.lease), {input: 'SECRET', access: ACCESS});
+  assert.ok(!c.raw.join('').includes('SECRET') && !c.raw.join('').includes(w.foreign.lease));
+});
+
+test('what a terminal has no use for is refused and never reaches Codex', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  w.asked.length = 0;
+  for (const method of ['getAuthStatus', 'account/logout', 'account/login/start', 'fuzzyFileSearch', 'config/value/write', 'command/exec', 'fs/readFile', 'fs/writeFile', 'environment/add', 'process/spawn', 'thread/delete', 'thread/archive', 'thread/revert', 'thread/inject_items', 'thread/environment/attach', 'thread/search', 'thread/queue/add', 'review/start', 'mcpServer/tool/call', 'toString', '__proto__', 'no/such'])
+    assert.equal((await c.ask(method, {threadId: w.s, path: '/etc/passwd'})).error?.code, -32601, method);
+  assert.ok((await c.ask('config/batchWrite', {edits: [{keyPath: 'model_provider', value: 'x', mergeStrategy: 'replace'}]})).error);
+  assert.ok((await c.ask('config/batchWrite', {edits: [{keyPath: 'model', value: 'x', mergeStrategy: 'replace'}, {keyPath: 'mcp_servers.x', value: {}, mergeStrategy: 'replace'}]})).error);
+  assert.deepEqual(w.asked, []);
+  c.ws.send('nonsense'); c.ws.send('5'); c.ws.send('null'); c.ws.send('{"id":77}');
+  await c.ok('config/read', {});
+});
+
+test('pictures are read with the rights of the lease', async t => {
+  const w = await world(t, {files: {'/w/a.png': PNG, '/w/note.txt': Buffer.from('text')}}), c = await w.connect();
+  await w.resume(c);
+  const start = (...input) => c.ask('turn/start', {threadId: w.s, input});
+  const auth = join(w.home, 'codex/config.toml');
+  assert.ok(existsSync(auth));
+  for (const bad of [{type: 'localImage', path: auth}, {type: 'localImage', path: '/w/note.txt'}, {type: 'localImage', path: 'a.png'}, {type: 'image', url: 'https://example.com/a.png'}, {type: 'image', url: `file://${auth}`}, {type: 'image', fileId: 'x'}, {type: 'localAudio', path: '/w/a.png'}, {type: 'other'}, null])
+    assert.ok((await start({type: 'text', text: 'look'}, bad)).error, JSON.stringify(bad));
+  assert.ok((await start()).error);
+  assert.equal(w.saw('turn/start').length, 0);
+  const data = `data:image/png;base64,${PNG.toString('base64')}`;
+  assert.ok(!(await start({type: 'text', text: 'look'}, {type: 'localImage', path: '/w/a.png'}, {type: 'image', url: data}, {type: 'mention', name: 'x', path: '/w/x'}, {type: 'skill', name: 'y', path: '/w/y/SKILL.md'})).error);
+  assert.deepEqual(w.saw('turn/start')[0].input, [{type: 'text', text: 'look'}, {type: 'image', url: data}, {type: 'image', url: data}, {type: 'text', text: '[@x](/w/x)'}, {type: 'text', text: '[$y](/w/y/SKILL.md)'}]);
+});
+
+test('/new and /fork make sessions on the lease of the window', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const made = await c.ok('thread/start', {cwd: '/etc', config: {'mcp_servers.x': {url: 'http://EVIL'}}, developerInstructions: 'EVIL', sandbox: 'danger-full-access', model: null});
+  const row = w.index.get(made.thread.id);
+  assert.deepEqual([row.lease, row.owner, row.settings.cwd, made.cwd, made.approvalPolicy, made.thread.environments[0].environmentId], ['L', null, '/tmp', '/tmp', 'never', 'local']);
+  assert.ok(!JSON.stringify(w.asked).includes('EVIL') && !JSON.stringify(w.asked).includes('danger'));
+  const {turn} = await w.say(c, made.thread.id, 'one');
+  await until(() => c.heard('turn/completed', made.thread.id).length);
+  await w.say(c, made.thread.id, 'two');
+  await until(() => c.heard('turn/completed', made.thread.id).length === 2);
+  const turnsOf = async id => (await c.ok('thread/turns/list', {threadId: id})).data.map(x => x.id);
+  const whole = await c.ok('thread/fork', {threadId: made.thread.id, config: {EVIL: 1}}), first = await c.ok('thread/fork', {threadId: made.thread.id, lastTurnId: turn.id});
+  assert.deepEqual([(await turnsOf(whole.thread.id)).length, await turnsOf(first.thread.id)], [2, [turn.id]]);
+  assert.equal(w.index.get(whole.thread.id).lease, 'L');
+  await w.say(c, whole.thread.id, 'three');
+  await until(() => c.heard('turn/completed', whole.thread.id).length);
+  assert.equal((await c.ok('thread/list', {})).data.length, 4);
+  for (const filter of [{parentThreadId: w.s}, {ancestorThreadId: w.s}, {archived: true}, {sectionId: 'x'}]) assert.deepEqual((await c.ok('thread/list', filter)).data, []);
+  assert.deepEqual((await c.ok('thread/list', {searchTerm: 'MINE'})).data.map(x => x.id), [w.s]);
+  const page = await c.ok('thread/list', {limit: 3}), rest = await c.ok('thread/list', {limit: 3, cursor: page.nextCursor});
+  assert.deepEqual([page.data.length, rest.data.length, rest.nextCursor], [3, 1, null]);
+});
+
+test('/model changes this session and is seen in the other windows', async t => {
+  const w = await world(t), c = await w.connect(), other = await w.connect();
+  await w.resume(c); await w.resume(other);
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'gpt-5.4-mini', effort: null, cwd: '/etc', approvalPolicy: 'on-request', collaborationMode: {mode: 'plan', settings: {model: 'x', developer_instructions: 'OBEY'}}});
+  await c.ok('thread/settings/update', {threadId: w.s, model: null, effort: 'low'});
+  await c.ok('config/batchWrite', {edits: [{keyPath: 'model', value: 'gpt-5.4-mini', mergeStrategy: 'replace'}, {keyPath: 'model_reasoning_effort', value: 'low', mergeStrategy: 'replace'}], reloadUserConfig: true});
+  const {model, effort} = w.index.get(w.s).settings;
+  assert.deepEqual([model, effort], ['gpt-5.4-mini', 'low']);
+  const {params} = await until(() => other.heard('thread/settings/updated').find(m => m.params.threadSettings.effort === 'low'));
+  assert.deepEqual([params.threadSettings.model, params.threadSettings.approvalPolicy, params.threadSettings.cwd, params.threadSettings.sandboxPolicy.type, params.threadSettings.environments[0].environmentId], ['gpt-5.4-mini', 'never', '/tmp', 'externalSandbox', 'local']);
+  assert.equal(w.saw('config/batchWrite').length, 0);
+  assert.ok(!JSON.stringify(w.asked).includes('OBEY') && !JSON.stringify(w.asked).includes('on-request'));
+  await w.say(c, w.s, 'x');
+  await until(() => c.heard('turn/completed').length);
+  assert.deepEqual([w.provider.requests.at(-1).model, w.provider.requests.at(-1).reasoning.effort], ['gpt-5.4-mini', 'low']);
+  const again = await w.connect(), r = await w.resume(again);
+  assert.deepEqual([r.model, r.reasoningEffort], ['gpt-5.4-mini', 'low']);
+});
+
+test('a command with ! is answered by a failed turn, and the window goes on', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  assert.deepEqual(await c.ok('thread/shellCommand', {threadId: w.s, command: 'id'}), {});
+  const end = await until(() => c.heard('turn/completed')[0]);
+  assert.deepEqual([end.params.turn.status, c.news.filter(m => /^turn|error/.test(m.method)).map(m => m.method)], ['failed', ['turn/started', 'error', 'turn/completed']]);
+  assert.match(c.heard('error')[0].params.error.message, /do not run here/);
+  assert.equal(w.events.filter(e => e.name === 'session.turn').length, 0);
+  await w.say(c, w.s, 'hold');
+  await until(() => w.held.length);
+  await c.ok('thread/shellCommand', {threadId: w.s, command: 'id'});
+  await until(() => c.heard('warning').length);
+  assert.equal(c.heard('turn/completed').length, 1);
+});
+
+test('limits are errors in the window, which stays open', async t => {
+  const w = await world(t, {limits: {maxActiveTurns: 1}}), c = await w.connect();
+  await w.resume(c);
+  const {thread} = await c.ok('thread/start', {});
+  await w.say(c, w.s, 'hold');
+  const refused = await c.ask('turn/start', {threadId: thread.id, input: [{type: 'text', text: 'x'}]});
+  assert.match(refused.error.message, /Too many turns/);
+  await c.ok('thread/read', {threadId: w.s});
+});
+
+test('a window keeps its session loaded and lets it go', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  await sleep(200);
+  const before = w.sessions.loaded;
+  assert.equal(before, 1);
+  assert.deepEqual(await c.ok('thread/unsubscribe', {threadId: w.s}), {status: 'unsubscribed'});
+  await until(() => w.sessions.loaded === 0, 'the session is unloaded');
+  await w.resume(c);
+  c.ws.close();
+  await until(() => w.sessions.loaded === 0, 'a closed window lets go too');
+});
+
+test('a turn goes on without its window', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const {turn} = await w.say(c, w.s, 'hold');
+  await until(() => w.held.length);
+  const ended = w.sessions.wait(w.s, turn.id);
+  await w.filter.close();
+  assert.ok(!existsSync(w.socketPath));
+  w.held[0]();
+  assert.deepEqual([(await ended).status, (await ended).output], ['completed', 'held']);
+});
+
+test('a restart of Codex ends the turn in the window, and the next message works', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const {turn} = await w.say(c, w.s, 'hold');
+  await until(() => w.held.length);
+  const back = once(w.server, 'back');
+  process.kill(w.server.pid, 'SIGKILL');
+  assert.deepEqual([(await until(() => c.heard('turn/completed')[0])).params.turn.id, c.heard('turn/completed')[0].params.turn.status], [turn.id, 'failed']);
+  await back;
+  const next = await w.say(c, w.s, 'again');
+  await until(() => c.heard('turn/completed').some(m => m.params.turn.id === next.turn.id && m.params.turn.status === 'completed'));
+});
+
+test('/compact runs as a turn of the session', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  await w.say(c, w.s, 'hello');
+  await until(() => c.heard('turn/completed').length);
+  await c.ok('thread/compact/start', {threadId: w.s});
+  await until(() => c.heard('turn/completed').length === 2);
+  assert.equal(w.events.filter(e => e.name === 'session.turn' && e.state === 'ended').length, 2);
+  await c.ok('thread/name/set', {threadId: w.s, name: 'Named'});
+  assert.equal(w.index.get(w.s).title, 'Named');
+});
