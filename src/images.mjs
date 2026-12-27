@@ -1,8 +1,8 @@
 // Images. Codex has a generator, but only the model can start it, and its picture stays in the session. So every image has
 // a hidden session of its own: its model runs a fixed script that takes the prompt from here and brings the picture back
 // here. The model sees neither. It gets the prompt out only by changing the script, so the prompt waits for the script.
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+// The references are images of its message: the generator reads files only in an environment, and there must be none here.
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
@@ -17,9 +17,13 @@ text(JSON.stringify(r?.structuredContent ?? r));`;
 const ASK = `Run exactly this script with the exec tool, unchanged, then reply with its output only.\n\`\`\`js\n${SCRIPT}\n\`\`\``;
 const tool = (name, description, input, output) => ({type: 'function', name, description, inputSchema: {type: 'object', properties: input}, outputSchema: {type: 'object', properties: output}});
 const TOOLS = [
-  tool('image_getParams', 'Returns the parameters of the image.', {}, {prompt: {type: 'string'}, transparent_background: {type: 'boolean'}, referenced_image_paths: {type: 'array', items: {type: 'string'}}}),
+  tool('image_getParams', 'Returns the parameters of the image.', {}, {prompt: {type: 'string'}, transparent_background: {type: 'boolean'}, num_last_images_to_include: {type: 'integer'}}),
   tool('image_getResult', 'Takes the image.', {result: {}}, {ok: {type: 'boolean'}}),
 ];
+
+const MIME = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp'};
+/** An image for a message, of a type that imageType() gave. */
+export const imageInput = (data, type) => ({type: 'image', url: `data:${MIME[type]};base64,${data.toString('base64')}`});
 
 /** The file extension of an image by its first bytes. */
 export function imageType(data) {
@@ -44,15 +48,15 @@ export function measured(data) {
 }
 
 export class Images {
-  #server; #home; #generated; #slot; #log; #jobs = new Map();
+  #server; #generated; #slot; #log; #jobs = new Map();
 
   /** slot: takes one of the turns of the account or throws agent.busy; it returns the function that gives it back. */
   constructor({server, home, slot, log = m => console.error(m)}) {
     this.#server = server; this.#slot = slot; this.#log = log;
-    this.#home = join(home, 'images');
     // Codex keeps a copy of every image, also of a session that it does not write down.
     this.#generated = join(home, 'codex', 'generated_images');
-    for (const dir of [this.#home, this.#generated]) rmSync(dir, {recursive: true, force: true});
+    // `images` held the references in 0.1.4 and before.
+    for (const dir of [join(home, 'images'), this.#generated]) rmSync(dir, {recursive: true, force: true});
     server.handlers.set('item/tool/call', p => this.#call(p));
     const on = (method, handle) => server.on(method, p => { const job = this.#jobs.get(p.threadId); if (job) handle(job, p); });
     on('rawResponseItem/completed', (job, {item}) => this.#item(job, item));
@@ -105,23 +109,19 @@ export class Images {
       return imageType(data) ?? (() => { throw new MethodError('invalid_input', `${name} is not a PNG, JPEG or WebP image`, {path: '/references'}); })();
     });
     if (signal?.aborted) throw cancelled();
-    const folder = join(this.#home, randomUUID());
     const job = {verified: false, output: undefined, refusal: undefined, params: {prompt}, done: Promise.withResolvers(), ended: Promise.withResolvers()};
     job.done.promise.catch(() => {});
+    if (references.length) job.params.num_last_images_to_include = references.length;
     if (transparentBackground) job.params.transparent_background = true;
     const abort = () => job.done.reject(cancelled());
     signal?.addEventListener('abort', abort, {once: true});
     let thread = null, turn = null, timer;
     try {
-      if (references.length) {
-        mkdirSync(folder, {recursive: true, mode: 0o700});
-        job.params.referenced_image_paths = references.map(({data}, i) => { const file = join(folder, `${i + 1}.${types[i]}`); writeFileSync(file, data, {mode: 0o600}); return file; });
-      }
       ({thread} = await this.#server.rpc('thread/start', {cwd: this.#server.emptyDir, ephemeral: true, environments: [], experimentalRawEvents: true, dynamicTools: TOOLS,
         config: {features: {code_mode: true, image_generation: true}, project_doc_max_bytes: 0, web_search: 'disabled'}}));
       this.#jobs.set(thread.id, job);
       timer = setTimeout(() => job.done.reject(new MethodError('agent.turn_failed', 'The image was not ready in time')), LIMIT_MS);
-      ({turn} = await this.#server.rpc('turn/start', {threadId: thread.id, input: [{type: 'text', text: ASK}], environments: []}));
+      ({turn} = await this.#server.rpc('turn/start', {threadId: thread.id, input: [...references.map(({data}, i) => imageInput(data, types[i])), {type: 'text', text: ASK}], environments: []}));
       const data = await job.done.promise;
       return measured(data);
     } finally {
@@ -129,7 +129,6 @@ export class Images {
       signal?.removeEventListener('abort', abort);
       if (turn) await this.#stop(thread.id, turn.id, job);
       if (thread) { this.#jobs.delete(thread.id); await this.#server.rpc('thread/unsubscribe', {threadId: thread.id}).catch(() => {}); rmSync(join(this.#generated, thread.id), {recursive: true, force: true}); }
-      rmSync(folder, {recursive: true, force: true});
     }
   }
   /** What the model would say about the image costs time and tokens; nobody reads it. */
