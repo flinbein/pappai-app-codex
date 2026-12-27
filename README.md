@@ -112,7 +112,7 @@ It is the same session as in the methods: messages from both appear in one place
 - Images appear in a terminal that supports SIXEL, such as the one of the pappai panel, after `Ctrl+T`.
 - `/status` shows the e-mail address and the plan of the account.
 
-A new session needs `exec` and, in a profile, `delegate` of at least 1 in its lease.
+A new session needs `exec` and, in a profile, `delegate` of at least 1 in its lease. The terminal needs a pappai built from its `master` of 27 December 2026 or later, and for images a panel of 0.2.62 or later.
 
 ## Images
 

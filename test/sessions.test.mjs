@@ -287,6 +287,8 @@ test('a summary is written beside the session, also while a turn runs', async t 
   await w.run(s, 'one');
   const {turn} = await w.send(s, 'hold');
   await w.holding();
+  // The news of the turn itself comes a little later.
+  await new Promise(r => setTimeout(r, 300));
   const events = w.events.length;
   assert.equal(await w.sessions.handoff(w.index.get(s)), 'SUMMARY');
   assert.match(JSON.stringify(w.provider.requests.at(-1).input), /re:one/);
