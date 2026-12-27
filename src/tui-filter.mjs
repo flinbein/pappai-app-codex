@@ -6,10 +6,9 @@ import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { WebSocketServer } from 'ws';
-import { MAX_REFERENCE_BYTES, imageType } from './images.mjs';
+import { MAX_REFERENCE_BYTES, imageInput, imageType } from './images.mjs';
 import { RESTARTED } from './read.mjs';
 
-const MIME = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp'};
 const NO_SHELL = 'Commands with ! do not run here. Ask the agent to run them.';
 // The same in every answer: Codex compares them and refuses a copy with other rights.
 const SANDBOX = {type: 'externalSandbox', networkAccess: 'enabled'};
@@ -76,7 +75,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
           const data = await readFile(item.path, {limit: MAX_REFERENCE_BYTES}), type = imageType(data);
           if ((size += data.length) > MAX_PICTURES) throw invalid('The images of one message are larger than 40 MB together');
           if (!type) throw invalid(`${item.path} is not a PNG, JPEG or WebP image`);
-          return {type: 'image', url: `data:${MIME[type]};base64,${data.toString('base64')}`};
+          return imageInput(data, type);
         }
         // Codex would look for these on its side.
         case 'mention': if (text(item.name) && text(item.path)) return {type: 'text', text: `[@${item.name}](${item.path})`}; break;
@@ -203,7 +202,9 @@ export async function openFilter({sessions, server, index, row: {session: first,
       },
 
       'thread/resume': ({threadId, ...p}) => { mine(threadId); return this.#show(threadId, p); },
-      'thread/start': async () => {
+      'thread/start': async ({ephemeral}) => {
+        // The terminal thinks up a title this way. Refused, it takes the first message instead.
+        if (ephemeral) throw invalid('Temporary sessions are not available in this terminal');
         const {settings} = mine(index.get(this.#current) ? this.#current : first);
         return this.#show((await sessions.create({owner, lease, settings, access})).session);
       },

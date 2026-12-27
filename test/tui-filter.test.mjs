@@ -166,6 +166,14 @@ test('pictures are read with the rights of the lease', async t => {
   assert.deepEqual(w.saw('turn/start')[0].input, [{type: 'text', text: 'look'}, {type: 'image', url: data}, {type: 'image', url: data}, {type: 'text', text: '[@x](/w/x)'}, {type: 'text', text: '[$y](/w/y/SKILL.md)'}]);
 });
 
+test('the hidden session in which the terminal thinks up a title is refused and leaves nothing', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const count = async () => (await c.ok('thread/list', {})).data.length, before = await count();
+  assert.ok((await c.ask('thread/start', {ephemeral: true, environments: [], threadSource: 'title'})).error);
+  assert.equal(await count(), before);
+});
+
 test('/new and /fork make sessions on the lease of the window', async t => {
   const w = await world(t), c = await w.connect();
   await w.resume(c);

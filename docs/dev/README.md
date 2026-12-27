@@ -35,7 +35,9 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 
 **`AGENTS.md` and skills in the private folder of Codex count for every session.** Codex has no switch for them. Nothing but the owner writes there.
 
-**Every image has a hidden session of its own.** Codex has a generator, but only a model can start it, and the picture would stay in its session as base64. So an ephemeral thread runs a fixed script that takes the prompt from the APP and gives the picture back to it; the model sees neither. The prompt is handed out only after the raw call of the model has shown the script unchanged. The turn is interrupted once the picture is here. `generated_images` and the copies of the references are deleted each time and at the start.
+**Every image has a hidden session of its own.** Codex has a generator, but only a model can start it, and the picture would stay in its session as base64. So an ephemeral thread runs a fixed script that takes the prompt from the APP and gives the picture back to it; the model sees neither. The prompt is handed out only after the raw call of the model has shown the script unchanged. The turn is interrupted once the picture is here. `generated_images` is deleted each time and at the start.
+
+The references are images in the message of the hidden session, and the generator takes the last ones of the session (`num_last_images_to_include`). It reads `referenced_image_paths` only in the environment of a thread (Codex 0.180), and an environment in the main APP would give the model a shell there. So that model sees the references, but not the prompt. No test has the real generator: check a new Codex with an image from a reference.
 
 **The image tool is an MCP server inside the gateway**, not a dynamic tool: dynamic tools are fixed when a thread is made, and the switch in the configuration must count for existing sessions. The name `images` is reserved like `pappai`; a foreign server of that name becomes `images_2`, and where a session already has a foreign `images`, ours is the one that gives way.
 
@@ -45,7 +47,7 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 
 A program that has gone wrong must not take the memory of the main APP, which holds every session. The filter sends one message at a time, with at most 40 MB of images read for it; it stops listening while 64 MB or 64 requests wait for an answer, closes a connection that leaves 64 MB unread, and takes eight connections.
 
-**What the terminal needs to be told** (Codex 0.180): an environment named `local`, else it shows no images and reads no files; the same rights in every answer, else it refuses `/fork`; an answer and a failed turn for `!command`, since an error ends it and silence lets it wait for ever; no parents in `thread/list`, else it takes the sessions for sub-agents.
+**What the terminal needs to be told** (Codex 0.180): an environment named `local`, else it shows no images and reads no files; the same rights in every answer, else it refuses `/fork`; an answer and a failed turn for `!command`, since an error ends it and silence lets it wait for ever; no parents in `thread/list`, else it takes the sessions for sub-agents. After the first message it starts an ephemeral thread to think up a title; the filter refuses it, and the terminal takes the title from the message.
 
 **The terminal takes the filter for its own daemon.** Only then does it read files and show images itself. It recognises one by a link in `CODEX_HOME` to a socket named by the hash of the link's path, in `/tmp/codex-daemon-UID`. The main APP prepares both folders in its own `/tmp` and lends them to the one process with `--forward-holder`, so no other process of the lease sees the socket: there `/tmp/codex-daemon-0` is empty.
 
