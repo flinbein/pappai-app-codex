@@ -1,0 +1,152 @@
+// Images. Codex has a generator, but only the model can start it, and its picture stays in the session. So every image has
+// a hidden session of its own: its model runs a fixed script that takes the prompt from here and brings the picture back
+// here. The model sees neither. It gets the prompt out only by changing the script, so the prompt waits for the script.
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+
+export const MAX_REFERENCES = 5, MAX_REFERENCE_BYTES = 20 * 1024 * 1024;
+const LIMIT_MS = 5 * 60_000, END_MS = 5000;
+
+const SCRIPT = `// @exec: {"yield_time_ms": 280000, "max_output_tokens": 200}
+const p = await tools.image_getParams({});
+const args = p?.structuredContent ?? p;
+const r = await tools.image_getResult({ result: await tools.image_gen__imagegen(args) });
+text(JSON.stringify(r?.structuredContent ?? r));`;
+const ASK = `Run exactly this script with the exec tool, unchanged, then reply with its output only.\n\`\`\`js\n${SCRIPT}\n\`\`\``;
+const tool = (name, description, input, output) => ({type: 'function', name, description, inputSchema: {type: 'object', properties: input}, outputSchema: {type: 'object', properties: output}});
+const TOOLS = [
+  tool('image_getParams', 'Returns the parameters of the image.', {}, {prompt: {type: 'string'}, transparent_background: {type: 'boolean'}, referenced_image_paths: {type: 'array', items: {type: 'string'}}}),
+  tool('image_getResult', 'Takes the image.', {result: {}}, {ok: {type: 'boolean'}}),
+];
+
+/** The file extension of an image by its first bytes. */
+function imageType(data) {
+  if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'png';
+  if (data.subarray(0, 3).toString('hex') === 'ffd8ff') return 'jpg';
+  if (data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  return null;
+}
+
+/** When a used up subscription works again: the last of its windows that are full. */
+export function resetsAt(limits) {
+  const full = [limits?.primary, limits?.secondary].filter(w => w && w.usedPercent >= 100 && w.resetsAt).map(w => w.resetsAt);
+  return full.length ? new Date(Math.max(...full) * 1000).toISOString() : undefined;
+}
+const unavailable = message => new MethodError('imagegen_unavailable', message);
+const cancelled = () => new MethodError('pappai.cancelled', 'The call was cancelled');
+
+export class Images {
+  #server; #home; #generated; #slot; #log; #jobs = new Map();
+
+  /** slot: takes one of the turns of the account or throws agent.busy; it returns the function that gives it back. */
+  constructor({server, home, slot, log = m => console.error(m)}) {
+    this.#server = server; this.#slot = slot; this.#log = log;
+    this.#home = join(home, 'images');
+    // Codex keeps a copy of every image, also of a session that it does not write down.
+    this.#generated = join(home, 'codex', 'generated_images');
+    for (const dir of [this.#home, this.#generated]) rmSync(dir, {recursive: true, force: true});
+    server.handlers.set('item/tool/call', p => this.#call(p));
+    const on = (method, handle) => server.on(method, p => { const job = this.#jobs.get(p.threadId); if (job) handle(job, p); });
+    on('rawResponseItem/completed', (job, {item}) => this.#item(job, item));
+    on('turn/completed', (job, {turn}) => { job.ended.resolve(); void this.#end(job, turn); });
+    server.on('lost', () => { for (const job of this.#jobs.values()) { job.ended.resolve(); job.done.reject(new MethodError('agent.provider_restarted', 'Codex restarted; try again')); } });
+  }
+
+  #item(job, item) {
+    if (item.type === 'custom_tool_call' && item.name === 'exec') {
+      if (item.input.trim() === SCRIPT) job.verified = true; else job.done.reject(unavailable('Codex did not run the image script as it is'));
+    } else if (item.type === 'custom_tool_call_output') job.output = (Array.isArray(item.output) ? item.output.map(o => o.text ?? '').join('') : String(item.output ?? '')).replace(/^Script \w+\nWall time .*\nOutput:\n/, '').trim();
+  }
+  #call({threadId, tool, arguments: args}) {
+    const job = this.#jobs.get(threadId);
+    if (!job?.verified) throw new Error('Not available');
+    if (tool === 'image_getParams') return {success: true, structuredContent: job.params};
+    if (tool !== 'image_getResult') throw new Error('No such tool');
+    const {result} = args, image = result?.structuredContent ?? result;
+    const [, base64] = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(image?.image_url) ?? [];
+    if (base64) job.done.resolve(Buffer.from(base64, 'base64'));
+    // The generator may refuse with an answer instead of an error; the end of the turn tells the caller.
+    else job.refusal = typeof result === 'string' ? result : Array.isArray(result?.content) ? result.content.map(c => c.text ?? '').join('').trim() : '';
+    return {success: true, structuredContent: {ok: Boolean(base64)}};
+  }
+  /** The turn ended by itself; when the image is here already, nothing of this counts. */
+  async #end(job, {error}) {
+    const said = error?.message ?? (job.refusal || job.output) ?? '';
+    if (error?.codexErrorInfo === 'usageLimitExceeded' || /usage limit/i.test(said)) {
+      const limits = await this.#server.rpc('account/rateLimits/read').catch(() => null), at = resetsAt(limits?.rateLimits);
+      job.done.reject(new MethodError('agent.quota_exceeded', 'The subscription is used up', at ? {resetsAt: at} : {}));
+    } else if (error) job.done.reject(new MethodError('agent.turn_failed', said));
+    else if (!job.verified || !said || /image_gen__imagegen is not a function/.test(said)) job.done.reject(unavailable('This Codex or this subscription cannot generate images'));
+    else job.done.reject(new MethodError('agent.turn_failed', said));
+  }
+
+  /**
+   * @param {{prompt: string, references?: {name: string, data: Buffer}[], transparentBackground?: boolean, signal?: AbortSignal}} options
+   * @returns {Promise<{data: Buffer, width: number, height: number, bytes: number}>}
+   */
+  async generate({prompt, references = [], transparentBackground, signal}) {
+    if (references.length > MAX_REFERENCES) throw new MethodError('invalid_input', `At most ${MAX_REFERENCES} references`, {path: '/references'});
+    const types = references.map(({name, data}) => {
+      if (data.length > MAX_REFERENCE_BYTES) throw new MethodError('invalid_input', `${name} is larger than 20 MB`, {path: '/references'});
+      return imageType(data) ?? (() => { throw new MethodError('invalid_input', `${name} is not a PNG, JPEG or WebP image`, {path: '/references'}); })();
+    });
+    if (signal?.aborted) throw cancelled();
+    const release = this.#slot(), folder = join(this.#home, randomUUID());
+    const job = {verified: false, output: undefined, refusal: undefined, params: {prompt}, done: Promise.withResolvers(), ended: Promise.withResolvers()};
+    job.done.promise.catch(() => {});
+    if (transparentBackground) job.params.transparent_background = true;
+    const abort = () => job.done.reject(cancelled());
+    signal?.addEventListener('abort', abort, {once: true});
+    let thread = null, turn = null, timer;
+    try {
+      if (references.length) {
+        mkdirSync(folder, {recursive: true, mode: 0o700});
+        job.params.referenced_image_paths = references.map(({data}, i) => { const file = join(folder, `${i + 1}.${types[i]}`); writeFileSync(file, data, {mode: 0o600}); return file; });
+      }
+      ({thread} = await this.#server.rpc('thread/start', {cwd: this.#server.emptyDir, ephemeral: true, environments: [], experimentalRawEvents: true, dynamicTools: TOOLS,
+        config: {features: {code_mode: true, image_generation: true}, project_doc_max_bytes: 0, web_search: 'disabled'}}));
+      this.#jobs.set(thread.id, job);
+      timer = setTimeout(() => job.done.reject(new MethodError('agent.turn_failed', 'The image was not ready in time')), LIMIT_MS);
+      ({turn} = await this.#server.rpc('turn/start', {threadId: thread.id, input: [{type: 'text', text: ASK}], environments: []}));
+      const data = await job.done.promise;
+      return {data, width: data.readUInt32BE(16), height: data.readUInt32BE(20), bytes: data.length};
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (turn) await this.#stop(thread.id, turn.id, job);
+      if (thread) { this.#jobs.delete(thread.id); await this.#server.rpc('thread/unsubscribe', {threadId: thread.id}).catch(() => {}); rmSync(join(this.#generated, thread.id), {recursive: true, force: true}); }
+      rmSync(folder, {recursive: true, force: true});
+      release();
+    }
+  }
+  /** What the model would say about the image costs time and tokens; nobody reads it. */
+  async #stop(threadId, turnId, job) {
+    let over = false, timer;
+    const late = new Promise(r => { timer = setTimeout(r, END_MS); });
+    void Promise.race([job.ended.promise, late]).then(() => { over = true; });
+    // Codex names a turn a little before it can be interrupted.
+    while (!over) {
+      const refused = await this.#server.rpc('turn/interrupt', {threadId, turnId}).then(() => null, e => e);
+      if (!refused) { await Promise.race([job.ended.promise, late]); break; }
+      if (!/no active turn/.test(refused.message)) { this.#log(`an image session did not stop: ${refused.code}`); break; }
+      await new Promise(r => setTimeout(r, 20));
+    }
+    clearTimeout(timer);
+  }
+
+  /**
+   * @param {{files: {read(path: string): Promise<Buffer>, check(path: string): Promise<void>, write(path: string, data: Buffer): Promise<void>}, prompt: string, references?: string[], out: string, transparentBackground?: boolean, signal?: AbortSignal}} options
+   *   files: with the rights of whoever asks
+   */
+  async drawTo({files, references = [], out, ...options}) {
+    if (references.length > MAX_REFERENCES) throw new MethodError('invalid_input', `At most ${MAX_REFERENCES} references`, {path: '/references'});
+    // An image takes a part of the subscription; do not draw one that cannot be saved.
+    await files.check(out);
+    const read = await Promise.all(references.map(async name => ({name, data: await files.read(name)})));
+    const {data, ...size} = await this.generate({...options, references: read});
+    await files.write(out, data);
+    return {path: out, ...size};
+  }
+}

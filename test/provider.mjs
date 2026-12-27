@@ -1,7 +1,7 @@
 // A stand-in for the model on localhost: it records every request and answers as the test says.
 import { createServer } from 'node:http';
 
-/** answer(request, last): {text} | {call: {name, namespace?, args}} | {calls: […]} | {status}; `last` is the JSON of the last input item. */
+/** answer(request, last): {text} | {call: {name, namespace?, args}} | {calls: […]} | {exec: SCRIPT} | {status, message?, code?, type?}; `last` is the JSON of the last input item. */
 export async function fakeProvider(t, answer = () => ({text: 'ok'})) {
   const provider = {requests: [], answer};
   const server = createServer(async (req, res) => {
@@ -11,10 +11,10 @@ export async function fakeProvider(t, answer = () => ({text: 'ok'})) {
     if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }
     provider.requests.push(body);
     const a = await provider.answer(body, JSON.stringify(body.input.at(-1)));
-    if (a.status) { res.writeHead(a.status, {'content-type': 'application/json'}).end(JSON.stringify({error: {message: a.message ?? 'refused', type: 'x', code: a.code}})); return; }
+    if (a.status) { res.writeHead(a.status, {'content-type': 'application/json'}).end(JSON.stringify({error: {message: a.message ?? 'refused', type: a.type ?? 'x', code: a.code}})); return; }
     const n = `${provider.requests.length}`;
     const calls = a.calls ?? (a.call ? [a.call] : []);
-    const items = calls.length ? calls.map((c, i) => ({type: 'function_call', id: `fc_${n}_${i}`, call_id: `call_${n}_${i}`, name: c.name, ...(c.namespace ? {namespace: c.namespace} : {}), arguments: JSON.stringify(c.args ?? {})}))
+    const items = a.exec !== undefined ? [{type: 'custom_tool_call', id: `ctc_${n}`, call_id: `call_${n}`, name: 'exec', input: a.exec}] : calls.length ? calls.map((c, i) => ({type: 'function_call', id: `fc_${n}_${i}`, call_id: `call_${n}_${i}`, name: c.name, ...(c.namespace ? {namespace: c.namespace} : {}), arguments: JSON.stringify(c.args ?? {})}))
       : [{type: 'message', id: `msg_${n}`, role: 'assistant', status: 'completed', content: [{type: 'output_text', text: a.text, annotations: []}], ...(a.phase ? {phase: a.phase} : {})}];
     const usage = {input_tokens: 10, input_tokens_details: null, output_tokens: 5, output_tokens_details: null, total_tokens: 15};
     res.writeHead(200, {'content-type': 'text/event-stream'});
