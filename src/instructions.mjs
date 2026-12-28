@@ -5,4 +5,4 @@ export function serviceInstructions({pappai, mcp}) {
     ...(pappai ? ['The `pappai` tools, and the `pappai` program in the shell, call other nodes with the rights of the same lease. When a permission is missing, report which one instead of looking for a way around.'] : []),
     ...(mcp ? ['The other tools come from MCP connections of this APP. The lease does not limit them.'] : [])].join('\n');
 }
-export const HANDOFF = 'Write a summary from which another agent can go on with this work without the history. Name the goal, what was decided and why, what is done, the files that matter, and what is left. Answer with the summary alone and use no tools.';
+export const HANDOFF = 'Write a summary from which another agent can go on with this work without the history. Name the goal, what was decided and why, what is done, the files that matter, and what is left. Leave out what you are told about your own instructions, tools and environment: the other agent gets its own, and yours are off only while you write this. Answer with the summary alone and use no tools.';
