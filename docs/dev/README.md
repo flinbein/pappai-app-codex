@@ -55,6 +55,10 @@ The program can write anything into the folder of its window, a directory withou
 
 **A session without a lease works with what its window lends.** The index holds no lease for it; `Sessions.lend` notes the one of the window and `takeBack` ends the turn, unloads the session and forgets the lease, so the next window starts a new environment. One window at a time has such a session: two would run the messages of one person with the rights of the other. A message checks that its window is still open after its pictures are read, and a new window waits until the last one is gone. The lease of a session is never replaced by a lent one: other callers rely on it.
 
+**The form decides nothing about rights.** Everything on its pages belongs to whoever may call `codex.terminal`. The requests are in `center.mjs` and `visit.mjs` of the kit, in the persistent process; nodes, folders and tools are read through the lease of the call. The APP shares its account with a lease of its own, because through a lease nobody creates leases.
+
+**A sign-in lives in the process, not in the form.** `Account.signIn` keeps the address and the code, so every open form shows them and the form may be closed meanwhile. Codex reports the end of a sign-in also after it was cancelled or started again; only the last `loginId` counts. A profile starts Codex for the sign-in alone, and keeps the account of the main APP until it has succeeded.
+
 **The settings of the terminal program are not kept.** `/title`, `/theme` and `/statusline` write into the `config.toml` of the window, which goes with it. To keep them, the APP would have to take over a file that the sandbox of a lease has written.
 
 **Leaving in the first five seconds takes until they are over** when the lease has no network. At its start Codex asks GitHub for announcements, probably the cause; no setting turns it off.

@@ -62,6 +62,15 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
   return {
     server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
+    async models() {
+      const all = [];
+      for (let cursor = null; ;) {
+        const {data, nextCursor} = await server.rpc('model/list', {cursor});
+        all.push(...data.filter(m => !m.hidden));
+        if (!(cursor = nextCursor)) break;
+      }
+      return all.map(m => ({id: m.model, name: m.displayName, description: m.description, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort, isDefault: m.isDefault}));
+    },
     /** lent, cwd: for an unbound session, the lease of the window and the folder. */
     async openTerminal({row, access, lent, cwd}) {
       if (!row.lease) { await sessions.lend(row.session, lent, {cwd}); row = index.get(row.session); }

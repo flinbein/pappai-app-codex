@@ -53,3 +53,23 @@ test('an expired sign-in is a state of its own until the next one', async () => 
   await new Promise(r => setTimeout(r, 5));
   assert.equal((await account.status()).state, 'ok');
 });
+
+test('a sign-in is remembered until its end, and the end of an earlier one does not count', async () => {
+  let n = 0;
+  const server = played({'account/login/start': () => ({loginId: `L${++n}`, verificationUrl: 'u', userCode: `C${n}`}), 'account/read': {account: null, requiresOpenaiAuth: true}});
+  const account = new Account(server), end = async (loginId, success) => { server.emit('account/login/completed', {loginId, success, error: null}); await new Promise(r => setTimeout(r, 5)); };
+  assert.equal(account.signIn, null);
+  await account.start(); await account.start();
+  await end('L1', false);
+  assert.equal(account.signIn.userCode, 'C2');
+  await end('L2', false);
+  assert.match(account.signIn.error, /failed or ran out of time/);
+  await account.start();
+  await account.cancel();
+  assert.deepEqual(server.asked.at(-1), ['account/login/cancel', {loginId: 'L3'}]);
+  await end('L3', false);
+  assert.equal(account.signIn, null, 'it was cancelled, not failed');
+  await account.start();
+  await end('L4', true);
+  assert.equal(account.signIn, null);
+});

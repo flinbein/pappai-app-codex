@@ -5,12 +5,16 @@ import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 const CODE_MS = 15 * 60_000;
 
 export class Account {
-  #server; #now; #listeners = new Set(); #expired = false;
+  #server; #now; #listeners = new Set(); #expired = false; #login = null;
+  /** {url, userCode, expiresAt} while a sign-in waits for the browser, {error} after one that failed, else null. */
+  signIn = null;
 
   constructor(server, {now = Date.now} = {}) {
     this.#server = server; this.#now = now;
-    server.on('account/login/completed', async ({success}) => {
+    server.on('account/login/completed', async ({loginId, success}) => {
       if (success) this.#expired = false;
+      // One that was cancelled or started again also ends, later.
+      if (success || loginId === this.#login) { this.#login = null; this.signIn = success ? null : {error: 'The sign-in failed or ran out of time'}; }
       const status = await this.status().catch(() => ({state: 'error'}));
       this.#changed(success ? status : {...status, error: 'The sign-in failed or ran out of time'}, {signedIn: success});
     });
@@ -32,8 +36,15 @@ export class Account {
   }
 
   async start() {
-    const {verificationUrl, userCode} = await this.#server.rpc('account/login/start', {type: 'chatgptDeviceCode'});
-    return {url: verificationUrl, userCode, expiresAt: new Date(this.#now() + CODE_MS).toISOString()};
+    const {loginId, verificationUrl, userCode} = await this.#server.rpc('account/login/start', {type: 'chatgptDeviceCode'});
+    this.#login = loginId;
+    return this.signIn = {url: verificationUrl, userCode, expiresAt: new Date(this.#now() + CODE_MS).toISOString()};
+  }
+
+  async cancel() {
+    const loginId = this.#login;
+    this.#login = this.signIn = null;
+    if (loginId) await this.#server.rpc('account/login/cancel', {loginId});
   }
 
   async logout() {

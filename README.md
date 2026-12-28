@@ -37,32 +37,28 @@ The main APP needs these permissions:
 [{"network": true}, {"node": ".", "events": ["agent.status.changed", "account.**"]}, {"node": "PROFILE_APP", "lease": true}]
 ```
 
-The last one is needed for each profile. Then:
+The last one is needed for each profile. Then open [`codex.terminal`](#in-the-terminal) of the main APP. Without a sign-in it opens on the page **Account**: choose **Sign in**, open the address and enter the code. The page notices the end by itself. **Sign out** keeps the sessions.
 
-```sh
-pappai call MAIN_APP codex.login.start
-```
-
-Open `url`, enter `userCode` and wait until `agent.status` shows `"state": "ok"`. `codex.logout` signs out; the sessions stay.
+For scripts: `codex.login.start` gives `url` and `userCode`, `agent.status` shows `"state": "ok"` at the end, and `codex.logout` signs out.
 
 ### Add a profile
 
 1. Install a second APP the same way, with a `HOME` of its own and the permission `{"node": "MAIN_APP", "lease": true}`.
-2. As the owner of the main APP, lend it the account:
+2. In `codex.terminal` of the main APP, open **Account**, choose **Share with an APP…** and the profile. The button is there only while the main APP is signed in itself.
+3. In `codex.terminal` of the profile, open **Account**, choose **Show the accounts** and the main APP.
+
+The main APP shares the account with a lease of its own. **Stop** on the same page closes it, which deletes all sessions of that profile. A profile that signs in itself stops using the main APP.
+
+Without a terminal, create the lease as the owner of the main APP and give its ID to the profile; the answer lists `warnings` about missing permissions:
 
    ```sh
    pappai call 'MAIN_APP/+' '$.new.lease' '{"name": "profile", "to": ["PROFILE_APP"], "rpc": [{"node": "MAIN_APP", "methods": "account.**", "events": ["agent.status.changed", "account.**"]}]}'
-   ```
-
-3. Give the ID of the lease to the profile:
-
-   ```sh
    pappai call PROFILE_APP agent.config.set '{"config": {"account": {"lease": "LEASE_ID"}}}'
    ```
 
-The answer lists `warnings` about missing permissions. A profile that signs in with `codex.login.start` stops using the main APP.
-
 ### Configuration
+
+The pages **Connections**, **Settings** and **Limits** of `codex.terminal` change the configuration; `Ctrl+S` saves all of them. New sessions start with the new settings, a session that exists keeps its own. When somebody else has changed the configuration meanwhile, the form takes the new values in and keeps yours.
 
 `agent.config.set` replaces the whole configuration:
 
@@ -95,7 +91,19 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 ## In the terminal
 
-`codex.terminal` shows the sessions of the APP and starts new ones. The chosen session opens in the terminal program of Codex; when you leave it with `/quit`, the list comes back.
+`codex.terminal` is the central place of the APP:
+
+| Page | What it is for |
+| --- | --- |
+| Sessions, New session | Go on with a session or start one |
+| Account | Sign in or out, use the account of another APP, share this one with a profile |
+| Connections | The MCP servers of the agent and which of their tools it gets |
+| Settings | Model, effort, instructions, folder, skills, images, pappai tools |
+| Limits | Only with an account of its own: size, turns, retention |
+
+A dot marks a page where something is missing. The form reads the tree of nodes, folders and tools with what you lend to the call; without a lease it sees what the APP sees, and IDs and paths can always be typed. It changes no permissions, but names the rule that is missing.
+
+The chosen session opens in the terminal program of Codex; when you leave it with `/quit`, the list comes back.
 
 ```sh
 pappai call APP codex.terminal --lease '{"files": true, "rpc": true, "exec": true, "delegate": 1}' --tty
@@ -142,7 +150,7 @@ An image uses the limits of the subscription and counts as a running turn: with 
 ## Who gets which rights
 
 - **`agent.session.*` works only with your own sessions**: those on a lease that you gave. The events of a session also reach only you and your leases. A session of somebody else looks like a missing one.
-- **Whoever may call `codex.terminal` reads and continues every session of the APP, with the lease of that session.** Allow it to people you trust with all of them, or give them a profile of their own.
+- **Whoever may call `codex.terminal` reads, continues and deletes every session of the APP, each with the lease of that session, and changes its settings and account.** That includes signing out and sharing the account with another APP. Allow it to people you trust with all of it, and give others a profile of their own.
 - A scheduler such as Cron that calls for you is not you and cannot write into your sessions. Let it send an event to an APP that owns the session, such as a router.
 - **Whoever may call a profile uses its MCP connections.** The lease of the caller does not limit them.
 - **Whoever may call `agent.status`, also of a profile, sees the e-mail address and the plan of the account.**
@@ -167,8 +175,7 @@ So keep one `AGENTS.md`, a `CLAUDE.md` with the line `@AGENTS.md` for Claude, an
 
 ## Limits
 
-- A form for the configuration (`agent.setup`) is planned.
-- The terminal has no plan mode, does not edit earlier messages and signs nobody in or out.
+- The terminal has no plan mode, does not edit earlier messages; signing in and out is on the page Account.
 - Sub-agents, plugins and the connectors of ChatGPT are off.
 - When the APP restarts, a running turn ends as `failed` with `the app restarted`. The session goes on with the next message.
 - Codex keeps a `.codex` folder in the `HOME` of the lease. It is gone with the sandbox unless the lease opens that folder for writing.

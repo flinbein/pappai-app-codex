@@ -30,15 +30,32 @@ function terminal(t, c, app, {lend, sixel = false} = {}) {
   // The program takes a line that comes at once with its Enter for a pasted one.
   w.send = async text => { w.type(text); await sleep(250); w.type('\r'); };
   w.ready = () => w.see(/gpt-\S+.*\//);
+  const row = i => term.buffer.active.getLine(term.buffer.active.viewportY + i)?.translateToString(true) ?? '';
+  /** Clicks on a text of the form, the last one with it; down: so many lines below. */
+  w.click = async (text, {down = 0, right = 0} = {}) => {
+    await w.see(text);
+    // Something else may still be moving it.
+    await sleep(150);
+    const y = Array.from({length: term.rows}, (_, i) => i).findLast(i => row(i).includes(text)), at = `${row(y).lastIndexOf(text) + 2 + right};${y + down + 1}`;
+    w.type(`\x1b[<0;${at}M`); w.type(`\x1b[<0;${at}m`);
+    await sleep(150);
+  };
+  /** Goes to a page: its name stands first in the navigation. */
+  w.page = async name => {
+    await sleep(150);
+    const y = Array.from({length: term.rows}, (_, i) => i).find(i => row(i).slice(0, 26).includes(name)), at = `${row(y).indexOf(name) + 2};${y + 1}`;
+    w.type(`\x1b[<0;${at}M`); w.type(`\x1b[<0;${at}m`);
+    await sleep(150);
+  };
   /** From the empty list, or the page of a new session, to the program. */
   w.start = async (cwd, {instructions} = {}) => {
-    const empty = await w.see(/no sessions yet|Search/);
-    if (empty.includes('Search')) { w.type('\x1b'); await sleep(200); w.type('\t'); await sleep(100); w.type('\r'); await w.see('Folder'); w.type('\t'); } else w.type('\r');
+    await w.see(/no sessions yet|Search/);
+    await w.page('New session');
     // The folder is found with a process of the lease.
     await w.see(/Folder[\s\S]*│ \//);
-    if (!lend) { w.type('\t'); await sleep(100); }
+    await w.click('Folder', {down: 2});
     w.type('\x05\x15'); await sleep(100); w.type(cwd); await w.see(cwd);
-    w.type('\t'); await sleep(100); if (instructions) w.type(instructions);
+    w.type('\t\t'); await sleep(100); if (instructions) w.type(instructions);
     w.type('\t'); await sleep(100); w.type('\r');
     return w.ready();
   };
@@ -137,7 +154,7 @@ test('a connection that is missing is named before the program, and a main APP t
   await w.own(main, '$.lifecycle.stop');
   await x.see('Press Enter to return to the sessions');
   x.type('\r');
-  await x.see('The account is not available');
+  await x.see('cannot be used now');
   await w.own(p.id, '$.lifecycle.stop');
   await x.end();
   assert.notEqual(x.code, 0);
@@ -150,9 +167,7 @@ test('a terminal that cannot work says why', async t => {
   await x.see(/does not allow this APP to pass it on/);
   await w.own(main, '$.lifecycle.stop');
   const y = terminal(t, d, p.id);
-  await y.end();
-  assert.notEqual(y.code, 0);
-  assert.match(y.screen(), /account_unavailable/);
+  await y.see('stopped or does not answer');
 });
 
 test('images are drawn where the terminal shows them', async t => {
@@ -249,7 +264,7 @@ test('a window ends with the account of its APP, and nothing in it keeps the APP
   await x.start(c.project);
   spoil();
   await w.own(main, 'agent.config.set', {config: {account: {lease: '00000000-0000-4000-8000-000000000000'}}});
-  await x.see('The account of this APP has changed');
+  await x.see('cannot be used now');
   await until('an empty folder', () => readdirSync(windows).length === 0);
   // What an APP that died has left.
   mkdirSync(join(windows, 'wOLD', 'home'), {recursive: true});
@@ -259,4 +274,52 @@ test('a window ends with the account of its APP, and nothing in it keeps the APP
   await until('an empty folder', () => readdirSync(windows).length === 0);
   const [{session}] = (await c.call('agent.session.list')).sessions, y = terminal(t, c, main);
   await y.choose('Untitled'); await y.ready();
+});
+
+test('an account is shared and chosen in the terminal, and the settings of the profile count', async t => {
+  const w = await world(t), main = await w.main(), p = await w.codex('helper', {permissions: [{node: main, lease: true}]}), rights = [{node: true, discover: true}];
+  const a = await w.caller('a', main, {rights}), c = await w.caller('c', p, {rights}), x = terminal(t, a, main, {lend: ALL});
+  await x.see('no sessions yet');
+  await x.page('Account');
+  await x.click('Share with an APP');
+  await x.see('Share the account with');
+  x.type('helper'); await sleep(200); x.type('\r');
+  await x.see('◆ helper'); await x.see('Shared.');
+
+  // The profile has nothing yet and begins with its account.
+  const y = terminal(t, c, p, {lend: ALL});
+  await y.see('Codex needs an account');
+  await y.click('Show the accounts');
+  await y.click('Signed in');
+  await y.see('Signed in with the account of another APP');
+  const {config} = await w.own(p, 'agent.config.get');
+  assert.equal((await w.own(p, 'agent.status')).account.state, 'ok');
+  assert.ok(config.account.lease && !config.limits);
+  await y.page('Settings');
+  await y.see(/Model[\s\S]*Default \(/);
+  await y.click('Instructions', {down: 2}); y.type('KEEP-TO-THAT'); await sleep(100); y.type('\x13');
+  await y.see('Saved.');
+  assert.equal((await w.own(p, 'agent.config.get')).config.defaults.instructions, 'KEEP-TO-THAT');
+
+  // The folder is chosen in the tree of what the caller lends.
+  mkdirSync(join(c.project, 'chosen'));
+  await y.page('New session');
+  await y.see(/Folder[\s\S]*│ \//);
+  await y.click('Folder', {down: 2}); y.type('\x05\x15'); await sleep(100); y.type(join(c.project, 'x')); await y.see(join(c.project, 'x'));
+  await y.click('…');
+  await y.click('▸ chosen', {right: 2});
+  await y.see(join(c.project, 'chosen'));
+  await y.click('Start');
+  await y.ready();
+  await y.send('hello'); await y.see('re:hello');
+  assert.ok(JSON.stringify(w.provider.requests.at(-1)).includes('KEEP-TO-THAT'));
+});
+
+test('the APP that is stopped by its account says so and goes on when it is back', async t => {
+  const w = await world(t), main = await w.main(), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  await w.own(main, '$.lifecycle.stop');
+  const x = terminal(t, c, p.id, {lend: ALL});
+  await x.see('stopped or does not answer');
+  await w.own(main, '$.lifecycle.start');
+  await x.see('Signed in with the account of another APP', 25_000);
 });
