@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { ExecBridge, launchInLease } from '../src/exec-bridge.mjs';
@@ -131,4 +132,20 @@ test('a turn waits until Codex itself has the environment', async t => {
   env.bind('s');
   await env.ensure();
   assert.equal((await server.rpc('environment/status', {environmentId: env.selection.environmentId})).status, 'ready');
+});
+
+test('a connection to a closed session that breaks harms nobody', async t => {
+  const w = await world(t), {env} = await w.start(), {port, pathname} = new URL(env.url);
+  env.close();
+  for (let i = 0; i < 20; i++) {
+    const socket = connect(Number(port), '127.0.0.1');
+    socket.on('error', () => {});
+    await new Promise(r => socket.once('connect', r));
+    socket.write(`GET ${pathname} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n`);
+    // Data after the answer makes the break an error of the socket, not its end.
+    await new Promise(r => socket.once('data', r));
+    socket.resetAndDestroy();
+  }
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal((await w.ask(await w.start())).status, 'completed');
 });

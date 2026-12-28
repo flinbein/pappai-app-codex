@@ -23,6 +23,8 @@ export class ExecBridge {
     const sockets = new WebSocketServer({noServer: true, maxPayload: 256 * 1024 * 1024, perMessageDeflate: false});
     this.#http = createServer((_, res) => res.writeHead(404).end());
     this.#http.on('upgrade', (req, socket, head) => {
+      // Codex may break the connection before the answer, and an error that nobody hears ends the process.
+      socket.on('error', () => {});
       const link = this.#links.get(req.url.slice(1));
       if (!link || req.headers.authorization !== `Bearer ${link.token}`) { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
       sockets.handleUpgrade(req, socket, head, ws => link.connected(ws));
