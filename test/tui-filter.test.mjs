@@ -228,6 +228,55 @@ test('/model changes this session and is seen in the other windows', async t => 
   assert.deepEqual([r.model, r.reasoningEffort], ['gpt-5.4-mini', 'low']);
 });
 
+/** A list with the two models that the terminal treats in its own way. */
+function withModels(w) {
+  const rpc = w.server.rpc, model = (name, more) => ({id: name, model: name, displayName: name.toUpperCase(), description: 'About it', hidden: false, upgrade: null, upgradeInfo: null, availabilityNux: null, supportedReasoningEfforts: [], defaultReasoningEffort: 'low', isDefault: false, ...more});
+  w.server.rpc = (method, params, ...rest) => method !== 'model/list' ? rpc(method, params, ...rest) : (w.asked.push([method, params]), Promise.resolve({nextCursor: null, data: [
+    model('gpt-reserve', {hidden: true}), model('old', {hidden: true, upgrade: 'new', upgradeInfo: {model: 'new'}, availabilityNux: {message: 'x'}}), model('new', {isDefault: true}), model('codex-auto-review', {hidden: true})]}));
+}
+
+test('/model offers the hidden models after the others', async t => {
+  const w = await world(t), c = await w.connect();
+  withModels(w);
+  const {data} = await c.ok('model/list', {limit: 100});
+  assert.equal(w.saw('model/list')[0].includeHidden, true);
+  assert.deepEqual(data.filter(m => !m.hidden).map(m => m.model), ['new', 'reserve', 'old', 'auto-review']);
+  // The terminal looks for its own two by their names.
+  assert.deepEqual(data.filter(m => m.hidden).map(m => m.model), ['gpt-reserve', 'codex-auto-review']);
+  assert.equal(data[0].description, 'About it');
+  const old = data.find(m => m.model === 'old');
+  // Otherwise every window would ask to leave the model that was just chosen.
+  assert.deepEqual([old.description, old.upgrade, old.upgradeInfo, old.availabilityNux], ['Hidden by Codex. About it', null, null, null]);
+});
+
+test('a session goes to the reserve model and back, as the terminal knows it by another name', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  const seen = model => until(() => c.heard('thread/settings/updated').findLast(m => m.params.threadSettings.model === model), model);
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'reserve'});
+  assert.equal(w.index.get(w.s).settings.model, 'gpt-reserve');
+  assert.equal((await seen('reserve')).params.threadSettings.collaborationMode.settings.model, 'reserve');
+  await w.say(c, w.s, 'x');
+  await until(() => c.heard('turn/completed').length);
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-reserve');
+  const again = await w.connect(), r = await w.resume(again);
+  assert.deepEqual([r.model, r.thread.model, r.collaborationMode?.settings.model ?? 'reserve', (await again.ok('config/read', {})).config.model], ['reserve', 'reserve', 'reserve', 'reserve']);
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'gpt-5.4-mini'});
+  await seen('gpt-5.4-mini');
+  assert.equal(w.index.get(w.s).settings.model, 'gpt-5.4-mini');
+});
+
+test('a terminal that goes to the reserve by itself, at the end of the limits, finds its own name', async t => {
+  const w = await world(t), c = await w.connect();
+  await w.resume(c);
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'gpt-reserve'});
+  await until(() => c.heard('thread/settings/updated').findLast(m => m.params.threadSettings.model === 'gpt-reserve'));
+  assert.equal((await c.ok('config/read', {})).config.model, 'gpt-reserve');
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'gpt-5.4-mini'});
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'reserve'});
+  assert.equal((await c.ok('config/read', {})).config.model, 'reserve');
+});
+
 test('a command with ! is answered by a failed turn, and the window goes on', async t => {
   const w = await world(t), c = await w.connect();
   await w.resume(c);

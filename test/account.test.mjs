@@ -76,3 +76,11 @@ test('a sign-in is remembered until its end, and the end of an earlier one does 
   server.emit('lost');
   assert.match(account.signIn.error, /restarted/);
 });
+
+test('a sign-in without a network says what is missing', async () => {
+  const failed = new Error('failed to request device code: error sending request for url'), server = played({'account/login/start': failed});
+  const start = (online, allowed) => new Account(server, {online: () => online, networkAllowed: async () => allowed}).start();
+  await assert.rejects(start(false, false), e => e.code === 'no_network' && e.message.includes('{"network":true}') && /restart/i.test(e.message));
+  await assert.rejects(start(false, true), e => e.code === 'no_network' && !e.message.includes('{"network":true}') && /restart/i.test(e.message));
+  await assert.rejects(start(true, true), failed);
+});

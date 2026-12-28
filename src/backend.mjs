@@ -7,6 +7,7 @@ import { Account } from './account.mjs';
 import { ExecBridge } from './exec-bridge.mjs';
 import { Images } from './images.mjs';
 import { McpGateway } from './mcp-gateway.mjs';
+import { listModels } from './models.mjs';
 import { createProject } from './project.mjs';
 import { createReads } from './read.mjs';
 import { AppServer } from './server.mjs';
@@ -31,7 +32,7 @@ export async function startBackend({runtime, home, publish, limits, onStatus, lo
 }
 
 async function start({server, runtime, home, publish, limits, onStatus, log}) {
-  const account = new Account(server), index = new SessionIndex(join(home, 'sessions.sqlite')), exec = new ExecBridge(server, {log}), gateway = new McpGateway({log});
+  const account = new Account(server, {networkAllowed: async () => ![false, 'denied'].includes(await runtime.check({type: 'network'}))}), index = new SessionIndex(join(home, 'sessions.sqlite')), exec = new ExecBridge(server, {log}), gateway = new McpGateway({log});
   const windows = new Set();
   let stopped = false;
   const readLease = async lease => {
@@ -63,15 +64,7 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
   return {
     server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
-    async models() {
-      const all = [];
-      for (let cursor = null; ;) {
-        const {data, nextCursor} = await server.rpc('model/list', {cursor});
-        all.push(...data.filter(m => !m.hidden));
-        if (!(cursor = nextCursor)) break;
-      }
-      return all.map(m => ({id: m.model, name: m.displayName, description: m.description, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort, isDefault: m.isDefault}));
-    },
+    models: () => listModels(server),
     /** lent, cwd: for an unbound session, the lease of the window and the folder. */
     async openTerminal({row, access, lent, cwd}) {
       if (!row.lease) { await sessions.lend(row.session, lent, {cwd}); row = index.get(row.session); }

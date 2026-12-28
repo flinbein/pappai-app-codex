@@ -39,6 +39,8 @@ The main APP needs these permissions:
 
 The last one is needed for each profile. Then open [`codex.terminal`](#in-the-terminal) of the main APP. Without a sign-in it opens on the page **Account**: choose **Sign in**, open the address and enter the code. The page notices the end by itself. **Sign out** keeps the sessions.
 
+A running APP gets no network from a new permission: after you allow `{"network": true}`, restart it. Until then **Sign in** says that Codex has no network.
+
 For scripts: `codex.login.start` gives `url` and `userCode`, `agent.status` shows `"state": "ok"` at the end, and `codex.logout` signs out.
 
 ### Add a profile
@@ -70,6 +72,16 @@ The pages **Connections**, **Settings** and **Limits** of `codex.terminal` chang
 | `imagegen` | Let the agents of this APP generate images, and serve `codex.imagegen`. `true` by default. The main APP and each profile have a switch of their own |
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
 | `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4), `unboundDays` (30): a session without a lease of its own is deleted after so many days without use |
+
+### Hidden models
+
+Codex keeps some models of the account out of its list, mostly older ones. Here they are at the end of the list in **Settings** and in `/model`, marked "Hidden by Codex"; `agent.models` gives them with `"hidden": true`. OpenAI decides whether the account may use one.
+
+In `/model` two of them have a shorter name, for example `/model reserve`: `gpt-reserve` is `reserve` and `codex-auto-review` is `auto-review`. Everywhere else use the real name:
+
+```sh
+pappai call APP agent.session.settings.set '{"session": "SESSION", "settings": {"model": "gpt-reserve"}}'
+```
 
 ## Work with sessions
 
@@ -123,7 +135,7 @@ In the pappai panel, open the method and choose **Run with your permissions**. I
 The program runs in the sandbox of the lease, so `@` finds the files of the lease, and `!` commands do not run: ask the agent.
 
 - `/new` and `/fork` make sessions with the same rights, `/resume` opens the other sessions with these rights.
-- `/model` changes the model of this session only, `/rename` its title.
+- `/model` changes the model of this session only, also to one that Codex [hides](#hidden-models), `/rename` its title.
 - `/title`, `/theme` and other settings of the program last until the window closes.
 - The images of one message may take 40 MB together, each up to 20 MB.
 - The program ends when the main APP stops or changes its account.

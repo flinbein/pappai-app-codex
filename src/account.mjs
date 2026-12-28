@@ -1,16 +1,20 @@
 // The sign-in with a ChatGPT subscription. Only Codex itself reads and writes its credentials.
+import { networkInterfaces } from 'node:os';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 // Codex does not say how long a code lives; the page of OpenAI gives 15 minutes.
 const CODE_MS = 15 * 60_000;
+// A sandbox without a network has at most the loopback.
+const hasNetwork = () => Object.values(networkInterfaces()).flat().some(a => !a.internal);
 
 export class Account {
-  #server; #now; #listeners = new Set(); #expired = false; #login = null;
+  #server; #now; #online; #networkAllowed; #listeners = new Set(); #expired = false; #login = null;
   /** {url, userCode, expiresAt} while a sign-in waits for the browser, {error} after one that failed, else null. */
   signIn = null;
 
-  constructor(server, {now = Date.now} = {}) {
-    this.#server = server; this.#now = now;
+  /** networkAllowed: whether the permissions of the APP open the network now; a process has what they opened at its start. */
+  constructor(server, {now = Date.now, online = hasNetwork, networkAllowed = async () => false} = {}) {
+    this.#server = server; this.#now = now; this.#online = online; this.#networkAllowed = networkAllowed;
     // A Codex that starts again does not know the code.
     server.on('lost', () => { if (this.#login) { this.#login = null; this.signIn = {error: 'Codex has restarted: sign in again'}; } });
     server.on('account/login/completed', async ({loginId, success}) => {
@@ -38,7 +42,12 @@ export class Account {
   }
 
   async start() {
-    const {loginId, verificationUrl, userCode} = await this.#server.rpc('account/login/start', {type: 'chatgptDeviceCode'});
+    const {loginId, verificationUrl, userCode} = await this.#server.rpc('account/login/start', {type: 'chatgptDeviceCode'}).catch(async e => {
+      if (this.#online()) throw e;
+      throw new MethodError('no_network', await this.#networkAllowed().catch(() => false)
+        ? 'Codex has no network yet: this APP was started before the network was allowed. Restart the APP'
+        : 'Codex has no network. This APP, and every team above it that limits permissions, needs {"network":true}. Allow it and restart the APP');
+    });
     this.#login = loginId;
     return this.signIn = {url: verificationUrl, userCode, expiresAt: new Date(this.#now() + CODE_MS).toISOString()};
   }

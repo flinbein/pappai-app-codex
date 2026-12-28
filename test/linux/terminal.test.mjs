@@ -205,6 +205,16 @@ test('@ finds the files of the lease, ! and /model stay in the session', async t
   const [{session}] = (await c.call('agent.session.list')).sessions;
   await until('the setting', async () => { const {settings} = await c.call('agent.session.get', {session}); return settings.model && settings.model !== 'gpt-5.4'; }, 5000).catch(e => { throw new Error(`${e.message}\n${x.screen()}`); });
   assert.equal(readFileSync(config, 'utf8'), before);
+  // A model that Codex hides, from the list and by its name, and back.
+  const model = async () => (await c.call('agent.session.get', {session})).settings.model, becomes = (name, what) => until(what, async () => await model() === name, 5000).catch(e => { throw new Error(`${e.message}: ${name}\n${x.screen()}`); });
+  await x.send('/model gpt-5.5'); await becomes('gpt-5.5', 'by name');
+  await x.send('/model');
+  await x.see(/Select Model/);
+  x.type('\x1b[B'); await x.see(/›.*Hidden by Codex/); x.type('\r'); await sleep(500); x.type('\r');
+  await becomes('codex-auto-review', 'from the list');
+  await x.send('with the hidden one'); await x.see('re:with the hidden one');
+  await x.send('/model gpt-5.5'); await becomes('gpt-5.5', 'back');
+  await x.send('/model auto-review'); await becomes('codex-auto-review', 'a hidden one by name');
 });
 
 test('/new, /fork and /resume go to other sessions of the same lease', async t => {

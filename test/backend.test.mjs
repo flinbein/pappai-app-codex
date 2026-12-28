@@ -24,3 +24,14 @@ test('the models of Codex come with their efforts', async t => {
   for (const m of models) assert.ok(m.id && m.name && m.efforts.length && m.efforts.includes(m.defaultEffort), JSON.stringify(m));
   assert.equal(models.filter(m => m.isDefault).length, 1);
 });
+
+test('hidden models come after the others and say so', async t => {
+  const provider = await fakeProvider(t), b = await startBackend({runtime: {}, home: codexHome({provider}), publish: () => {}, limits: () => ({unboundDays: 30}), onStatus: () => {}, log: () => {}});
+  t.after(() => b.stop({finish: true}));
+  const {data} = await b.server.rpc('model/list', {includeHidden: true}), hidden = data.filter(m => m.hidden && !m.modelSpecialty).map(m => m.model), models = await b.models();
+  assert.ok(hidden.length > 0 && hidden.length < data.length, hidden.join());
+  assert.deepEqual(models.filter(m => m.hidden).map(m => m.id), hidden);
+  assert.deepEqual(models.slice(-hidden.length).map(m => m.id), hidden);
+  assert.ok(models.every(m => m.hidden === true || !('hidden' in m)));
+  assert.ok(models.filter(m => m.hidden).every(m => m.description.startsWith('Hidden by Codex.')));
+});

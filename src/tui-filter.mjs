@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { WebSocketServer } from 'ws';
 import { MAX_REFERENCE_BYTES, imageInput, imageType } from './images.mjs';
+import { realName, showModels, windowName } from './models.mjs';
 import { RESTARTED } from './read.mjs';
 
 const NO_SHELL = 'Commands with ! do not run here. Ask the agent to run them.';
@@ -33,14 +34,15 @@ const failure = message => ({message, codexErrorInfo: null, additionalDetails: n
 
 /** What a terminal is told: the environment of the session is the machine that it runs on, and nothing of this one. */
 const place = row => { const cwd = row.settings.cwd ?? '/tmp'; return {cwd, environments: [{environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd]}]}; };
-const showThread = (thread, row) => ({...thread, ...place(row), path: null, gitInfo: null, name: thread.name === '-' ? null : thread.name,
-  ...(row.settings.model ? {model: row.settings.model} : {}), ...(row.settings.effort ? {reasoningEffort: row.settings.effort} : {})});
-const showMode = (mode, {model, effort}) => mode && {mode: 'default', settings: {model: model ?? mode.settings.model, reasoning_effort: effort ?? mode.settings.reasoning_effort, developer_instructions: null}};
-const showOpened = (result, row) => ({...result, thread: showThread(result.thread, row), cwd: place(row).cwd, runtimeWorkspaceRoots: [place(row).cwd], instructionSources: [],
-  approvalPolicy: 'never', sandbox: SANDBOX, activePermissionProfile: null, model: row.settings.model ?? result.model, reasoningEffort: row.settings.effort ?? result.reasoningEffort,
-  collaborationMode: showMode(result.collaborationMode, row.settings)});
-function showNews(method, params, row) {
-  if (method === 'thread/settings/updated') { const s = params.threadSettings; return {...params, threadSettings: {...s, ...place(row), approvalPolicy: 'never', sandboxPolicy: SANDBOX, activePermissionProfile: null, collaborationMode: showMode(s.collaborationMode, {model: s.model, effort: s.effort})}}; }
+/** as: the name of a model in the window. */
+const showThread = (thread, row, as) => ({...thread, ...place(row), path: null, gitInfo: null, name: thread.name === '-' ? null : thread.name,
+  ...(row.settings.model ? {model: as(row.settings.model)} : {}), ...(row.settings.effort ? {reasoningEffort: row.settings.effort} : {})});
+const showMode = (mode, {model, effort}, as) => mode && {mode: 'default', settings: {model: as(model ?? mode.settings.model), reasoning_effort: effort ?? mode.settings.reasoning_effort, developer_instructions: null}};
+const showOpened = (result, row, as) => ({...result, thread: showThread(result.thread, row, as), cwd: place(row).cwd, runtimeWorkspaceRoots: [place(row).cwd], instructionSources: [],
+  approvalPolicy: 'never', sandbox: SANDBOX, activePermissionProfile: null, model: as(row.settings.model ?? result.model), reasoningEffort: row.settings.effort ?? result.reasoningEffort,
+  collaborationMode: showMode(result.collaborationMode, row.settings, as)});
+function showNews(method, params, row, as) {
+  if (method === 'thread/settings/updated') { const s = params.threadSettings; return {...params, threadSettings: {...s, ...place(row), model: as(s.model), approvalPolicy: 'never', sandboxPolicy: SANDBOX, activePermissionProfile: null, collaborationMode: showMode(s.collaborationMode, {model: s.model, effort: s.effort}, as)}}; }
   if (method === 'thread/name/updated' && params.threadName === '-') return {threadId: params.threadId};
   return params;
 }
@@ -118,8 +120,11 @@ export async function openFilter({sessions, server, index, row: {session: first,
   }
 
   class Window {
-    #ws; #open = new Map(); #working = new Map(); #current = first; #closed = false;
+    #ws; #open = new Map(); #working = new Map(); #current = first; #closed = false; #reserve = new Set();
     constructor(ws) { this.#ws = ws; }
+    /** The names of models for a session. One that the terminal itself moved to the reserve, at the end of the limits, keeps the
+     *  real name: by it the terminal knows that it has to go back later. */
+    #as(id) { return this.#reserve.has(id) ? model => model : windowName; }
 
     #write(message) {
       if (this.#closed) return;
@@ -136,7 +141,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
       if (!row) return;
       if (method === 'turn/started') this.#working.set(id, params.turn);
       if (method === 'turn/completed') this.#working.delete(id);
-      this.say(method, showNews(method, params, row));
+      this.say(method, showNews(method, params, row, this.#as(id)));
     }
     /** Codex went away with its turns. */
     lost() {
@@ -160,7 +165,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
       const result = await server.rpc('thread/resume', {threadId: id, excludeTurns: true, cwd: server.emptyDir, ...pick(params, ['excludeTurns', 'initialTurnsPage'])});
       const row = mine(id);
       if (row.turn) this.#working.set(id, turnOf(row.turn));
-      return showOpened(result, row);
+      return showOpened(result, row, this.#as(id));
     }
     #release(id) { this.#working.delete(id); this.#open.get(id)?.(); this.#open.delete(id); }
     close() { this.#closed = true; for (const id of [...this.#open.keys()]) this.#release(id); this.#ws.terminate(); }
@@ -180,7 +185,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
       initialize: () => ({userAgent: `codex/${server.version}`, codexHome: home, platformFamily: 'unix', platformOs: 'linux'}),
       'account/read': () => server.rpc('account/read', {}),
       'account/rateLimits/read': () => server.rpc('account/rateLimits/read', {}),
-      'model/list': p => server.rpc('model/list', pick(p, ['cursor', 'limit', 'includeHidden'])),
+      'model/list': async p => showModels(await server.rpc('model/list', {...pick(p, ['cursor', 'limit']), includeHidden: true})),
       // Only the name: the rest is the configuration of the main APP.
       'modelProvider/list': async () => {
         const {data, defaultProviderId} = await server.rpc('modelProvider/list', {});
@@ -189,7 +194,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
       // The other modes are instructions of the terminal, which are not taken.
       'collaborationMode/list': async () => { const {data} = await server.rpc('collaborationMode/list', {}); return {data: data.filter(m => m.mode === 'default')}; },
       'configRequirements/read': () => ({supportsIndependentSpeedModes: null, requirements: null}),
-      'config/read': () => { const {model = null, effort = null} = index.get(this.#current)?.settings ?? {}; return {config: {model, model_reasoning_effort: effort, approval_policy: 'never'}, origins: {}, layers: null}; },
+      'config/read': () => { const {model = null, effort = null} = index.get(this.#current)?.settings ?? {}; return {config: {model: model && this.#as(this.#current)(model), model_reasoning_effort: effort, approval_policy: 'never'}, origins: {}, layers: null}; },
       // /model writes the default of the user besides the settings of the session; there is no such default here.
       'config/batchWrite': ({edits}) => {
         if (!Array.isArray(edits) || !edits.every(e => ['model', 'model_reasoning_effort'].includes(e?.keyPath))) throw invalid('This setting cannot be changed here');
@@ -206,11 +211,11 @@ export async function openFilter({sessions, server, index, row: {session: first,
         if (Array.isArray(includedThreadIds)) rows = rows.filter(r => includedThreadIds.includes(r.session));
         if (Array.isArray(excludedThreadIds)) rows = rows.filter(r => !excludedThreadIds.includes(r.session));
         const from = /^\d+$/.test(cursor) ? Number(cursor) : 0, to = from + (Number.isInteger(limit) && limit > 0 && limit < 100 ? limit : 100);
-        const found = await Promise.all(rows.slice(from, to).map(row => server.rpc('thread/read', {threadId: row.session}).then(({thread}) => ({...showThread(thread, row), updatedAt: Math.floor(row.updatedAt / 1000)}), () => null)));
+        const found = await Promise.all(rows.slice(from, to).map(row => server.rpc('thread/read', {threadId: row.session}).then(({thread}) => ({...showThread(thread, row, this.#as(row.session)), updatedAt: Math.floor(row.updatedAt / 1000)}), () => null)));
         return {data: found.filter(Boolean), readStates: null, nextCursor: to < rows.length ? `${to}` : null, backwardsCursor: null};
       },
       'thread/loaded/list': () => ({data: [...this.#open.keys()], nextCursor: null}),
-      'thread/read': async ({threadId, includeTurns}) => { const row = mine(threadId), {thread} = await server.rpc('thread/read', {threadId, includeTurns: includeTurns === true}); return {thread: showThread(thread, row)}; },
+      'thread/read': async ({threadId, includeTurns}) => { const row = mine(threadId), {thread} = await server.rpc('thread/read', {threadId, includeTurns: includeTurns === true}); return {thread: showThread(thread, row, this.#as(threadId))}; },
       'thread/turns/list': p => this.#page('thread/turns/list', p, ['limit', 'sortDirection', 'itemsView', 'deferImages']),
       'thread/items/list': p => this.#page('thread/items/list', p, ['turnId', 'limit', 'sortDirection', 'deferImages', 'deferOutput']),
       'thread/backgroundTerminals/list': ({threadId}) => { mine(threadId); return server.rpc('thread/backgroundTerminals/list', {threadId}); },
@@ -237,7 +242,9 @@ export async function openFilter({sessions, server, index, row: {session: first,
       'thread/unsubscribe': ({threadId}) => { mine(threadId); this.#release(threadId); return {status: 'unsubscribed'}; },
       'thread/name/set': async ({threadId, name}) => { const row = working(threadId); await sessions.rename(row, text(name) ? name : null); return {}; },
       'thread/settings/update': async ({threadId, model, effort}) => {
-        const row = working(threadId), settings = {...(text(model) ? {model} : {}), ...(text(effort) ? {effort} : {})};
+        const row = working(threadId), settings = {...(text(model) ? {model: realName(model)} : {}), ...(text(effort) ? {effort} : {})};
+        // Before the news of it.
+        if (settings.model) this.#reserve[model !== windowName(model) ? 'add' : 'delete'](threadId);
         if (Object.keys(settings).length) await sessions.set(row, settings);
         return {};
       },
