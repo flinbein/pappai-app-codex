@@ -55,7 +55,8 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
   await learnLessors(runtime, index);
   sessions.recover();
   void sweepLeases(runtime, index, row => sessions.delete(row)).then(async () => sessions.sweep(await strays(server, index))).catch(e => log(`old sessions were not cleared: ${e.code ?? e.message}`));
-  const sweepUnbound = () => sessions.sweepUnbound(limits().unboundDays).catch(e => log(`unused sessions were not deleted: ${e.code ?? e.message}`));
+  // An APP that only signs in, or works with the account of another one, keeps its old sessions.
+  const sweepUnbound = async () => limits().unboundDays === Infinity ? undefined : sessions.sweepUnbound(limits().unboundDays).catch(e => log(`unused sessions were not deleted: ${e.code ?? e.message}`));
   void sweepUnbound();
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();

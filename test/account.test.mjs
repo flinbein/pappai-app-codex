@@ -72,4 +72,7 @@ test('a sign-in is remembered until its end, and the end of an earlier one does 
   await account.start();
   await end('L4', true);
   assert.equal(account.signIn, null);
+  await account.start();
+  server.emit('lost');
+  assert.match(account.signIn.error, /restarted/);
 });

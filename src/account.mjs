@@ -11,6 +11,8 @@ export class Account {
 
   constructor(server, {now = Date.now} = {}) {
     this.#server = server; this.#now = now;
+    // A Codex that starts again does not know the code.
+    server.on('lost', () => { if (this.#login) { this.#login = null; this.signIn = {error: 'Codex has restarted: sign in again'}; } });
     server.on('account/login/completed', async ({loginId, success}) => {
       if (success) this.#expired = false;
       // One that was cancelled or started again also ends, later.

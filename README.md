@@ -58,7 +58,7 @@ Without a terminal, create the lease as the owner of the main APP and give its I
 
 ### Configuration
 
-The pages **Connections**, **Settings** and **Limits** of `codex.terminal` change the configuration; `Ctrl+S` saves all of them. New sessions start with the new settings, a session that exists keeps its own. When somebody else has changed the configuration meanwhile, the form takes the new values in and keeps yours.
+The pages **Connections**, **Settings** and **Limits** of `codex.terminal` change the configuration; `Ctrl+S` saves all of them. The model, effort, instructions, folder, project and skills are for new sessions; a session that exists keeps its own. Connections, `pappai` and `imagegen` count from the next turn, also in existing sessions, and limits at once. When somebody else has changed the configuration meanwhile, the form takes the new values in and keeps yours.
 
 `agent.config.set` replaces the whole configuration:
 
