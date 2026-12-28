@@ -22,7 +22,8 @@ test('MAIN, a profile and a caller: a session from its start to its end', async 
   assert.equal(turns[turn].status, 'completed');
   assert.equal((await c.call('agent.session.turn.get', {session, turn})).output, 'ran');
   assert.equal((await c.call('agent.session.list')).sessions[0].title, 'Work');
-  assert.equal((await w.own(main, 'agent.session.get', {session})).owner, p.lease);
+  // A session is for whoever gave its lease: not for the main APP either.
+  assert.equal((await w.owner.call(main, 'agent.session.get', {session})).error.code, 'agent.session_not_found');
   await c.call('agent.session.delete', {session});
   assert.equal((await c.raw('agent.session.get', {session})).error.code, 'agent.session_not_found');
   await until('the news', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
