@@ -74,6 +74,8 @@ export async function openFilter({sessions, server, index, row: {session: first,
   }
   /** What another window has open works with the lease of that one: here it can only be read. */
   const working = id => {
+    // A message whose pictures were still read: the session may be in another window by now.
+    if (closing) throw invalid('This window is closed');
     const row = mine(id);
     if (!lease && !borrowed.has(id)) throw invalid('Open this session first');
     return row;
@@ -170,7 +172,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
     }
     async #send({threadId, input, clientUserMessageId}, turn) {
       working(threadId);
-      return inTurn(async () => sessions.send(working(threadId), {input: await inputOf(input), access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})}));
+      return inTurn(async () => { const read = await inputOf(input); return sessions.send(working(threadId), {input: read, access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})}); });
     }
 
     requests = {

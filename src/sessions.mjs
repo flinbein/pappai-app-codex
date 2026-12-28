@@ -25,6 +25,8 @@ export class Sessions {
   #held = new Map();
   // The lease that a window lends to an unbound session, while the window is open.
   #lent = new Map();
+  // Windows that are closing just now.
+  #taking = new Map();
   // Tasks without a session: {lease, failure, stop()}.
   #tasks = new Set();
 
@@ -429,10 +431,10 @@ export class Sessions {
     await this.#unload(live);
   }
 
-  delete({session}) {
+  delete({session}, still = () => true) {
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session), live = this.#live.get(session);
-      if (!row) return;
+      if (!row || !still()) return;
       if (live) await this.#halt(live);
       this.#lent.delete(session);
       this.#o.index.remove(session);
@@ -524,7 +526,9 @@ export class Sessions {
     return works;
   }
   /** Opens an unbound session for a window. The same lease is the same window. */
-  lend(session, lease, {cwd} = {}) {
+  async lend(session, lease, {cwd} = {}) {
+    // The next window of the same user may come before the last one is gone.
+    await this.#taking.get(session)?.catch(() => {});
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session);
       if (!row) throw new MethodError('agent.session_not_found', 'No such session');
@@ -542,7 +546,12 @@ export class Sessions {
     });
   }
   /** The window is closed: nothing goes on with its lease. */
-  async takeBack(session) {
+  takeBack(session) {
+    const taking = this.#takeBack(session).finally(() => { if (this.#taking.get(session) === taking) this.#taking.delete(session); });
+    this.#taking.set(session, taking);
+    return taking;
+  }
+  async #takeBack(session) {
     // A message that is just being sent must not start a turn after this.
     await this.interrupt({session}).catch(() => {});
     await this.#queue(session, async () => {
@@ -552,7 +561,7 @@ export class Sessions {
     });
   }
   async sweepUnbound(days) {
-    for (const row of this.#o.index.unbound(Date.now() - days * 864e5)) if (!this.#lent.has(row.session)) await this.delete(row);
+    for (const row of this.#o.index.unbound(Date.now() - days * 864e5)) await this.delete(row, () => !this.#lent.has(row.session));
   }
 
   async leaseClosed(lease) {

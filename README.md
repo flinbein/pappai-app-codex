@@ -27,7 +27,7 @@ To update, install the new version, run `setup.mjs` again and restart the APP. T
 
 ## The main APP and its profiles
 
-One APP, the **main** one, signs in and holds the sessions. **Profiles** are more APPs from the same package. Each has its own callers, MCP connections and default settings and uses the account of the main APP through a lease. A profile sees only its own sessions. One APP alone is enough if you need no profiles.
+One APP, the **main** one, signs in and holds the sessions. **Profiles** are more APPs from the same package. Update the main APP and its profiles together. Each has its own callers, MCP connections and default settings and uses the account of the main APP through a lease. A profile sees only its own sessions. One APP alone is enough if you need no profiles.
 
 ### Sign in
 

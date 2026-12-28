@@ -381,3 +381,17 @@ test('a window on an unbound session sees the unbound ones, and those of another
   for (const id of [w.s, free, made, copy]) await w.sessions.lend(id, 'C');
   await assert.rejects(w.sessions.lend(elsewhere, 'C'), {code: 'agent.session_in_use'});
 });
+
+test('a message whose picture is still read does not go on after its window', async t => {
+  const read = Promise.withResolvers(), begun = Promise.withResolvers();
+  const w = await world(t, {lent: 'A', readFile: () => { begun.resolve(); return read.promise; }}), c = await w.connect();
+  await w.resume(c);
+  void c.ask('turn/start', {threadId: w.s, input: [{type: 'text', text: 'of the first window'}, {type: 'localImage', path: '/p.png'}]});
+  await begun.promise;
+  await w.filter.close();
+  await w.sessions.lend(w.s, 'B');
+  read.resolve(PNG);
+  await sleep(300);
+  assert.ok(!JSON.stringify(w.provider.requests).includes('of the first window'));
+  assert.equal(w.index.get(w.s).turn, null);
+});

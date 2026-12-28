@@ -512,3 +512,21 @@ test('unbound sessions that nobody used for long are deleted, the others stay', 
   await w.sessions.sweepUnbound(30);
   assert.deepEqual([old, open, recent, bound].map(s => w.index.get(s) !== null), [false, true, true, true]);
 });
+
+test('a window that opens while the last one closes keeps what it lends', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A'});
+  await w.send(s, 'run sleep 986');
+  const closed = w.sessions.takeBack(s), opened = w.sessions.lend(s, 'A');
+  await Promise.all([closed, opened]);
+  assert.equal((await w.run(s, 'x')).status, 'completed');
+});
+
+test('an unused session that is opened just now is not deleted', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A'});
+  await w.sessions.takeBack(s);
+  const opened = w.sessions.lend(s, 'B');
+  await null;
+  const swept = w.sessions.sweepUnbound(-1);
+  await Promise.all([opened, swept]);
+  assert.ok(w.index.get(s));
+});

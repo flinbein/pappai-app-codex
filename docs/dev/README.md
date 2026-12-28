@@ -53,6 +53,10 @@ A program that has gone wrong must not take the memory of the main APP, which ho
 
 The program can write anything into the folder of its window, a directory without rights included. So a child process removes it, after giving itself the rights, and a failure is only logged: `rmSync` once stopped the account for every profile. `rm` and `chmod` follow no link out of the folder. A start removes what an APP that died has left. When the account changes, `stop` of the backend closes the windows first.
 
+**A session without a lease works with what its window lends.** The index holds no lease for it; `Sessions.lend` notes the one of the window and `takeBack` ends the turn, unloads the session and forgets the lease, so the next window starts a new environment. One window at a time has such a session: two would run the messages of one person with the rights of the other. A message checks that its window is still open after its pictures are read, and a new window waits until the last one is gone. The lease of a session is never replaced by a lent one: other callers rely on it.
+
+**The settings of the terminal program are not kept.** `/title`, `/theme` and `/statusline` write into the `config.toml` of the window, which goes with it. To keep them, the APP would have to take over a file that the sandbox of a lease has written.
+
 **Leaving in the first five seconds takes until they are over** when the lease has no network. At its start Codex asks GitHub for announcements, probably the cause; no setting turns it off.
 
 **Tests cannot reach the real generator.** It belongs to OpenAI and a stand-in for the model does not get it, so the tests add a tool of the same name (`test/fake-generator.mjs`). Check a new version of Codex with a real subscription.
