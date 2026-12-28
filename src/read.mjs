@@ -11,7 +11,7 @@ export function errorText(error) {
   try { return JSON.parse(text).error.message ?? text; } catch { return text; }
 }
 
-export function createReads({server, index, running = () => []}) {
+export function createReads({server, index, running = () => [], usage: used = () => null}) {
   const summary = row => ({
     session: row.session, title: row.title, ...(row.preview !== null ? {preview: row.preview} : {}), createdAt: row.createdAt, updatedAt: row.updatedAt,
     turn: row.turn ? {id: row.turn, state: 'working'} : row.state.lastTurn ? {id: row.state.lastTurn, state: 'ended'} : null,
@@ -54,7 +54,7 @@ export function createReads({server, index, running = () => []}) {
       return {sessions: rows.map(r => ({...summary(r), ...(leases ? {lease: r.lease, cwd: r.settings.cwd ?? null} : {})})), ...(cursor ? {cursor} : {})};
     },
     get(row) {
-      const {usage, mcp = [], forkedFrom} = row.state;
+      const {mcp = [], forkedFrom} = row.state, usage = used(row.session) ?? row.state.usage;
       return {...summary(row), settings: row.settings, ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(usage ? {usage} : {}), size: size(row), mcp};
     },
     async history(row, page) {

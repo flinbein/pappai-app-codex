@@ -62,7 +62,7 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();
   return {
-    server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
+    server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s), usage: s => sessions.usage(s)}),
     status: async () => ({...await account.status(), version: server.version}),
     models: () => listModels(server),
     /** lent, cwd: for an unbound session, the lease of the window and the folder. */

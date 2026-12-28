@@ -7,7 +7,7 @@ import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from './instructions.mjs';
 import { RESTARTED, errorText } from './read.mjs';
 
-const CHANGED_MS = 150, PREVIEW = 200;
+const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000;
 const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'failed'};
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 /** A message is a text, or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
@@ -60,6 +60,9 @@ export class Sessions {
   /** Actions that have not ended, as entries of the history. */
   running(session) { return [...this.#live.get(session)?.running.values() ?? []].filter(({item}) => item.type !== 'userMessage' && item.type !== 'agentMessage'); }
 
+  /** {tokens, window} after the last answer of the model, also inside a turn; null when it is not loaded. */
+  usage(session) { return this.#live.get(session)?.usage ?? null; }
+
   #queue(session, run) {
     const next = (this.#queues.get(session) ?? Promise.resolve()).then(run);
     const settled = next.catch(() => {}).then(() => { if (this.#queues.get(session) === settled) this.#queues.delete(session); });
@@ -80,6 +83,7 @@ export class Sessions {
   #begin(live, id) {
     if (live.turn?.id === id || live.last?.turn === id) return;
     live.turn = {id, output: undefined, done: Promise.withResolvers()};
+    live.begun?.(id);
     live.env?.busy(true);
     clearTimeout(live.idle);
     if (!live.hidden) this.#o.index.update(live.session, {turn: id, updatedAt: Date.now()});
@@ -350,8 +354,8 @@ export class Sessions {
     return detach;
   }
 
-  /** Replaces the history that the model sees by a summary, in a turn of its own. */
-  compact({session}, access) {
+  /** Replaces the history that the model sees by a summary, in a turn of its own. Returns the turn when it has begun. */
+  compact({session}, {access}) {
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session);
       if (!row) throw new MethodError('agent.session_not_found', 'No such session');
@@ -359,8 +363,11 @@ export class Sessions {
       const running = this.#live.get(session)?.turn;
       if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
       this.#free();
-      await this.#load(row, access);
-      await this.#o.server.rpc('thread/compact/start', {threadId: session});
+      const live = await this.#load(row, access), {promise, resolve, reject} = Promise.withResolvers();
+      // Codex answers before it names the turn. Until then a message would meet a turn that nobody knows.
+      const timer = setTimeout(() => reject(new MethodError('agent.environment_failed', 'The compaction did not begin')), BEGIN_MS);
+      live.begun = resolve;
+      try { await this.#o.server.rpc('thread/compact/start', {threadId: session}); return {turn: await promise}; } finally { clearTimeout(timer); live.begun = null; }
     });
   }
 

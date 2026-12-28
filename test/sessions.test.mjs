@@ -462,7 +462,7 @@ test('an unbound session works with what each window lends, in the folder of tha
   await w.run(s, 'run echo "<$LEASE $PWD>"; (sleep 987 &)');
   assert.ok(outputs(w).includes('<A /tmp>'));
   await w.sessions.takeBack(s);
-  for (const work of [() => w.send(s, 'x'), () => w.sessions.attach({session: s}, ACCESS), () => w.sessions.compact({session: s}, ACCESS), () => w.sessions.fork({session: s}, {access: ACCESS})]) await assert.rejects(work(), {code: 'lease_required'});
+  for (const work of [() => w.send(s, 'x'), () => w.sessions.attach({session: s}, ACCESS), () => w.sessions.compact({session: s}, {access: ACCESS}), () => w.sessions.fork({session: s}, {access: ACCESS})]) await assert.rejects(work(), {code: 'lease_required'});
   await w.sessions.lend(s, 'B', {cwd: '/var'});
   await w.run(s, 'run echo "<$LEASE $PWD>"; ps -o args | grep -c "[s]leep 987"');
   assert.match(outputs(w), /<B \/var>\\n0/);
@@ -529,4 +529,34 @@ test('an unused session that is opened just now is not deleted', async t => {
   const swept = w.sessions.sweepUnbound(-1);
   await Promise.all([opened, swept]);
   assert.ok(w.index.get(s));
+});
+
+test('a compaction is a turn that is named at once, and nothing follows it', async t => {
+  const w = await world(t), s = await w.create();
+  await w.run(s, 'hello');
+  const {turn} = await w.sessions.compact({session: s}, {access: ACCESS});
+  assert.deepEqual(w.named('session.turn', s).at(-1), {owner: null, name: 'session.turn', session: s, turn, state: 'working'});
+  await assert.rejects(w.send(s, 'x', {turn: 'new'}), {code: 'agent.busy', data: {turn}});
+  assert.equal((await w.sessions.wait(s, turn)).status, 'completed');
+  await sleep(200);
+  assert.deepEqual([w.index.get(s).turn, w.named('session.turn', s).length], [null, 4]);
+  assert.equal((await w.run(s, 'again')).output, 're:again');
+});
+
+test('while a turn runs a session cannot be compacted', async t => {
+  const w = await world(t), s = await w.create();
+  const {turn} = await w.send(s, 'hold');
+  await w.holding();
+  await assert.rejects(w.sessions.compact({session: s}, {access: ACCESS}), {code: 'agent.busy', data: {turn}});
+  w.held.shift()();
+  await w.sessions.wait(s, turn);
+});
+
+test('the use of the context is known while a turn still runs', async t => {
+  const w = await world(t), s = await w.create();
+  assert.equal(w.sessions.usage(s), null);
+  await w.send(s, 'run sleep 1');
+  while (!w.sessions.usage(s)) await sleep(5);
+  assert.ok(w.index.get(s).turn);
+  assert.equal(typeof w.sessions.usage(s).tokens, 'number');
 });

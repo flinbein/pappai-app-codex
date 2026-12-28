@@ -27,8 +27,8 @@ async function world(t, answer) {
   const server = await startServer(t, {provider, home});
   const index = new SessionIndex(join(home, 'sessions.sqlite'));
   t.after(() => index.close());
-  const running = new Map();
-  const read = createReads({server, index, running: s => running.get(s) ?? []});
+  const running = new Map(), usage = new Map();
+  const read = createReads({server, index, running: s => running.get(s) ?? [], usage: s => usage.get(s) ?? null});
   const start = async (fields = {}) => {
     const {thread} = await server.rpc('thread/start', {cwd: server.emptyDir, environments: []});
     // As the APP does: without it Codex has no file of the thread yet.
@@ -37,7 +37,7 @@ async function world(t, answer) {
     return thread.id;
   };
   const say = async (id, text) => { const done = once(server, 'turn/completed', p => p.threadId === id); await server.rpc('turn/start', {threadId: id, input: [{type: 'text', text}]}); return (await done).turn; };
-  return {provider, server, index, read, running, start, say, row: id => index.get(id)};
+  return {provider, server, index, read, running, usage, start, say, row: id => index.get(id)};
 }
 const texts = page => page.items.map(i => i.text);
 
@@ -148,6 +148,8 @@ test('a summary names the session, its lease only for the list of a terminal', a
   assert.deepEqual(Object.keys(s).sort(), ['createdAt', 'preview', 'session', 'title', 'turn', 'updatedAt']);
   const {sessions: [full]} = w.read.list({leases: true});
   assert.deepEqual([full.session, full.lease, 'cwd' in full], [id, 'L', true]);
+  w.usage.set(id, {tokens: 7, window: 9});
+  assert.deepEqual(w.read.get(w.row(id)).usage, {tokens: 7, window: 9}, 'a loaded session knows better');
 });
 
 test('a read starts nothing', async t => {

@@ -248,7 +248,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
         if (Object.keys(settings).length) await sessions.set(row, settings);
         return {};
       },
-      'thread/compact/start': async ({threadId}) => { await sessions.compact(working(threadId), access); return {}; },
+      'thread/compact/start': async ({threadId}) => { await sessions.compact(working(threadId), {access}); return {}; },
 
       // The side pane, which opens a link to a file. The app-server would read the disk of the main APP.
       'fs/readFile': async ({path}) => {
