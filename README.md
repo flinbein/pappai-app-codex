@@ -73,7 +73,7 @@ The answer lists `warnings` about missing permissions. A profile that signs in w
 | `pappai` | Give the agent the pappai tools, with the rights of its lease. `true` by default |
 | `imagegen` | Let the agents of this APP generate images, and serve `codex.imagegen`. `true` by default. The main APP and each profile have a switch of their own |
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
-| `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4) |
+| `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4), `unboundDays` (30): a session without a lease of its own is deleted after so many days without use |
 
 ## Work with sessions
 
@@ -95,24 +95,34 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 ## In the terminal
 
-`agent.terminal` opens a session in the terminal program of Codex: a new one on a lease, or an existing one.
+`codex.terminal` shows the sessions of the APP and starts new ones. The chosen session opens in the terminal program of Codex; when you leave it with `/quit`, the list comes back.
 
 ```sh
-pappai call APP agent.terminal '{"lease": "LEASE_ID", "cwd": "/workspace/project"}' --tty
-pappai call APP agent.terminal '{"session": "SESSION_ID"}' --tty
+pappai call APP codex.terminal --lease '{"files": true, "rpc": true, "exec": true, "delegate": 1}' --tty
 ```
 
-It is the same session as in the methods: messages from both appear in one place, in every open window. A turn goes on when the window closes. The program runs in the sandbox of the lease, so `@` finds the files of the lease, and `!` commands do not run: ask the agent.
+In the pappai panel, open the method and choose **Run with your permissions**. It needs the permission `{"node": "APP", "methods": "codex.terminal", "lease": true}`.
 
-- `/new` and `/fork` make sessions on the same lease, `/resume` opens the other sessions of that lease.
-- `/model` changes the model of this session only.
-- When it ends, Codex prints `codex resume SESSION_ID`. Here pass this ID to `agent.terminal`.
+| Started | A new session | Sessions in the list |
+| --- | --- | --- |
+| With a lease for the call, as above | Has no lease of its own. The agent works with what the call lends, while the window is open | All open |
+| Without it | Needs one of your lasting leases and keeps it for good | Only those with a lease of their own open |
+
+- **A session without a lease of its own** opens again from any call that lends one, also in another folder. `agent.session.*` does not see it. When the window closes, its turn and its processes end.
+- **A session with its own lease** works with that lease, whoever opens it. It is the same session as in the methods: messages from both appear in every open window, and a turn goes on when the window closes.
+- The folder is filled in with the last one of the session, `defaults.cwd`, or the `HOME` of whoever lends, the first that the lease opens.
+
+The program runs in the sandbox of the lease, so `@` finds the files of the lease, and `!` commands do not run: ask the agent.
+
+- `/new` and `/fork` make sessions with the same rights, `/resume` opens the other sessions with these rights.
+- `/model` changes the model of this session only, `/rename` its title.
+- `/title`, `/theme` and other settings of the program last until the window closes.
 - The images of one message may take 40 MB together, each up to 20 MB.
-- The window closes when the main APP stops or changes its account.
+- The program ends when the main APP stops or changes its account.
 - Images appear in a terminal that supports SIXEL, such as the one of the pappai panel, after `Ctrl+T`.
 - `/status` shows the e-mail address and the plan of the account.
 
-A new session needs `exec` and, in a profile, `delegate` of at least 1 in its lease. The terminal needs a pappai built from its `master` of 27 December 2026 or later, and for images a panel of 0.2.62 or later.
+A lease needs `exec` and, in a profile, `delegate` of at least 1. The terminal needs a pappai built from its `master` of 28 December 2026 or later, and for images a panel of 0.2.62 or later.
 
 ## Images
 
@@ -131,10 +141,12 @@ An image uses the limits of the subscription and counts as a running turn: with 
 
 ## Who gets which rights
 
-- **Whoever may call the sessions of an APP uses the rights of every lease in them**, because a message is carried out with the lease of its session. Give different callers different profiles.
+- **`agent.session.*` works only with your own sessions**: those on a lease that you gave. The events of a session also reach only you and your leases. A session of somebody else looks like a missing one.
+- **Whoever may call `codex.terminal` reads and continues every session of the APP, with the lease of that session.** Allow it to people you trust with all of them, or give them a profile of their own.
+- A scheduler such as Cron that calls for you is not you and cannot write into your sessions. Let it send an event to an APP that owns the session, such as a router.
 - **Whoever may call a profile uses its MCP connections.** The lease of the caller does not limit them.
 - **Whoever may call `agent.status`, also of a profile, sees the e-mail address and the plan of the account.**
-- The owner of the main APP can read and continue the sessions of all its profiles.
+- `codex.terminal` of the main APP opens the sessions of all its profiles.
 - The agent cannot read the sign-in, the history of other sessions or the files of the APP. It has a network only if the lease has one.
 
 ## Instructions and skills
@@ -155,7 +167,7 @@ So keep one `AGENTS.md`, a `CLAUDE.md` with the line `@AGENTS.md` for Claude, an
 
 ## Limits
 
-- The forms in a terminal (`agent.setup`, `agent.console`) are planned.
+- A form for the configuration (`agent.setup`) is planned.
 - The terminal has no plan mode, does not edit earlier messages and signs nobody in or out.
 - Sub-agents, plugins and the connectors of ChatGPT are off.
 - When the APP restarts, a running turn ends as `failed` with `the app restarted`. The session goes on with the next message.

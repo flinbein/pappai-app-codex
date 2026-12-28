@@ -1,13 +1,15 @@
 #!/bin/sh
 # Tests the installed packages in a real pappai, with a stand-in for OpenAI: sh test/linux/run.sh PAPPAI_SOURCE [NAME...].
-# NAME is a file here without .test.mjs. Needs Docker, and pappai-agent-kit next to this folder or in KIT_SOURCE.
+# NAME is a file here without .test.mjs. Needs Docker, and pappai-agent-kit and pappai-tui next to this folder or in KIT_SOURCE and TUI_SOURCE.
 set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
 kit=$(cd "${KIT_SOURCE:-$here/../pappai-agent-kit}" && pwd)
+tui=$(cd "${TUI_SOURCE:-$here/../pappai-tui}" && pwd)
 ctx=$(mktemp -d)
 docker build -q -t pappai-test-agents -f "$1/Dockerfile.test" "$1" >/dev/null
-(cd "$kit" && npm pack --silent --pack-destination "$ctx" >/dev/null) & (cd "$here" && npm pack --silent --pack-destination "$ctx" >/dev/null) & wait
+(cd "$kit" && npm pack --silent --pack-destination "$ctx" >/dev/null) & (cd "$tui" && npm pack --silent --pack-destination "$ctx" >/dev/null) & (cd "$here" && npm pack --silent --pack-destination "$ctx" >/dev/null) & wait
 mv "$ctx"/flinbein-pappai-agent-kit-*.tgz "$ctx/kit.tgz"
+mv "$ctx"/flinbein-pappai-tui-*.tgz "$ctx/tui.tgz"
 mv "$ctx"/flinbein-pappai-app-codex-*.tgz "$ctx/codex.tgz"
 cp -r "$here/test/linux" "$here/test/provider.mjs" "$here/test/fake-mcp.mjs" "$here/test/fake-generator.mjs" "$ctx/"
 docker build -q -t pappai-test-codex -f "$ctx/linux/Dockerfile" "$ctx" >/dev/null

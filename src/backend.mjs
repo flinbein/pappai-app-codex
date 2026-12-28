@@ -65,14 +65,20 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
     /** lent, cwd: for an unbound session, the lease of the window and the folder. */
     async openTerminal({row, access, lent, cwd}) {
       if (!row.lease) { await sessions.lend(row.session, lent, {cwd}); row = index.get(row.session); }
-      const files = await leaseFiles(row.lease ?? lent);
+      let files;
       try {
+        files = await leaseFiles(row.lease ?? lent);
         const {close, ...window} = await openTerminal({row, lent, access, sessions, server, index, readFile: files.read, log});
         const end = async () => { windows.delete(end); try { await close(); } finally { files.close(); } };
         windows.add(end);
         if (stopped) { await end(); throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
         return {...window, close: end};
-      } catch (e) { files.close(); throw e; }
+      } catch (e) {
+        files?.close();
+        // Otherwise it would look open in a window that is not there.
+        if (!row.lease) await sessions.takeBack(row.session);
+        throw e;
+      }
     },
     async stop(options) { stopped = true; clearInterval(daily); await Promise.all([...windows].map(end => end())); await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };

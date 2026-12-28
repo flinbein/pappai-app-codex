@@ -12,7 +12,7 @@ const empty = {type: 'object', additionalProperties: false, properties: {}};
 export const manifest = (root, node) => ({
   handlers: {terminal: terminalHandler(node, `${root}/src/terminal/main.mjs`), main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
   features: {
-    ...agentFeatures({title: 'Codex', imagegen: true, terminal: 'terminal'}),
+    ...agentFeatures({title: 'Codex', imagegen: true, terminal: {name: 'codex.terminal', handler: 'terminal'}}),
     'codex.login.start': {type: 'method', handler: 'main', schema: {input: empty}, description: 'Sign in with a ChatGPT subscription: open `url` and enter `userCode`. `agent.status.changed` tells the end. Replaces the account of another APP.'},
     'codex.logout': {type: 'method', handler: 'main', schema: {input: empty}, description: 'Sign out. The sessions stay.'},
     'codex.imagegen': {type: 'method', handler: 'main', description: 'Generate an image and save it as PNG in `out`, or send it to stdout. Takes up to a few minutes.', timeoutMs: null, streams: {stdout: 'optional'},
