@@ -135,7 +135,7 @@ test('turns tell their state, their result and why they failed', async t => {
   assert.deepEqual(Object.values(page.turns).map(x => x.status).sort(), ['completed', 'failed', 'failed']);
 });
 
-test('a summary names the session, its owner only to a direct caller', async t => {
+test('a summary names the session, its lease only for the list of a terminal', async t => {
   const w = await world(t);
   const id = await w.start({owner: 'P1', title: 'T', preview: 'p', settings: {model: 'm'}, mcpLease: 'M'});
   await w.say(id, 'x');
@@ -143,11 +143,11 @@ test('a summary names the session, its owner only to a direct caller', async t =
   const {createdAt, updatedAt, size, ...rest} = w.read.get(w.row(id));
   assert.deepEqual(rest, {session: id, title: 'T', preview: 'p', turn: {id: 'T9', state: 'ended'}, settings: {model: 'm'}, forkedFrom: 'F', lease: 'L', usage: {tokens: 5, window: 100}, mcp: [{node: 'A', ok: true}]});
   assert.ok(size > 100);
-  assert.equal(w.read.get(w.row(id), {direct: true}).owner, 'P1');
   assert.deepEqual(w.read.list({owner: 'P2'}), {sessions: []});
   const {sessions: [s]} = w.read.list({owner: 'P1'});
   assert.deepEqual(Object.keys(s).sort(), ['createdAt', 'preview', 'session', 'title', 'turn', 'updatedAt']);
-  assert.equal(w.read.list({direct: true}).sessions[0].owner, 'P1');
+  const {sessions: [full]} = w.read.list({leases: true});
+  assert.deepEqual([full.session, full.lease, 'cwd' in full], [id, 'L', true]);
 });
 
 test('a read starts nothing', async t => {

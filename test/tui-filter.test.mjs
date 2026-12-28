@@ -22,7 +22,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, what = 'it') { for (const end = Date.now() + 8000; Date.now() < end; await sleep(10)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 
 /** Sessions of two leases and two owners, and a window on the session `s`. */
-async function world(t, {limits = {}, files = {}, access = ACCESS, readFile} = {}) {
+async function world(t, {limits = {}, files = {}, access = ACCESS, readFile, lent} = {}) {
   const held = [];
   const provider = await fakeProvider(t, async (_, last) => {
     if (last.includes('_output')) return {text: 'ran'};
@@ -32,19 +32,19 @@ async function world(t, {limits = {}, files = {}, access = ACCESS, readFile} = {
   });
   const home = codexHome(provider), server = await startServer(t, {provider, home});
   const index = new SessionIndex(join(home, 'sessions.sqlite'));
-  const exec = new ExecBridge(server, {log: () => {}, launch: () => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp'}})});
+  const exec = new ExecBridge(server, {log: () => {}, launch: x => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp', LEASE: x.lease}})});
   const gateway = new McpGateway({connect: s => spawnMcp(process.execPath, [FAKE, s.node ?? 'pappai'])});
   const events = [];
   const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}), idleMs: 60,
-    publish: (owner, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, log: () => {}});
-  const create = async (fields = {}) => (await sessions.create({lease: 'L', settings: {cwd: '/tmp'}, access, ...fields})).session;
+    publish: ({owner}, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, log: () => {}});
+  const create = async (fields = {}) => (await sessions.create({...(lent ? {lease: null, lent} : {lease: 'L'}), settings: {cwd: '/tmp'}, access, ...fields})).session;
   const s = await create({title: 'Mine'}), foreign = {lease: await create({lease: 'L2'}), owner: await create({owner: 'P1'})};
   // What reaches the app-server from here on.
   // An idle session is unloaded at any time, that is not of the window.
   const asked = [], rpc = server.rpc.bind(server);
   server.rpc = (method, params, ...rest) => { if (method !== 'thread/unsubscribe') asked.push([method, params]); return rpc(method, params, ...rest); };
   const socketPath = join(mkdtempSync(join(tmpdir(), 'tui-')), 'app.sock');
-  const filter = await openFilter({sessions, server, index, row: index.get(s), access, socketPath, log: () => {},
+  const filter = await openFilter({sessions, server, index, row: index.get(s), lent, access, socketPath, log: () => {},
     readFile: readFile ?? (async path => { if (!files[path]) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); return files[path]; })});
   t.after(async () => { for (const h of held) h(); await filter.close(); await sessions.stop(); await Promise.all([exec.stop(), gateway.stop()]); index.close(); });
 
@@ -355,4 +355,29 @@ test('a window that does not read is closed, and there are only a few of them', 
   open[0].ws.close();
   await sleep(100);
   await w.connect();
+});
+
+test('a window on an unbound session sees the unbound ones, and those of another window only to read', async t => {
+  const w = await world(t, {lent: 'A'}), c = await w.connect();
+  const elsewhere = await w.create({lent: 'B', title: 'Elsewhere'}), free = await w.create({title: 'Free'});
+  await w.sessions.takeBack(free);
+  await w.resume(c);
+  // foreign.lease has a lease of its own.
+  assert.deepEqual((await c.ok('thread/list', {})).data.map(x => x.id).sort(), [w.s, elsewhere, free].sort());
+  assert.match((await c.ask('thread/resume', {threadId: elsewhere})).error.message, /open in another window/);
+  for (const [method, more] of [['turn/start', {input: [{type: 'text', text: 'x'}]}], ['turn/interrupt', {turnId: 'T'}], ['thread/fork'], ['thread/compact/start'], ['thread/name/set', {name: 'x'}], ['thread/settings/update', {model: 'x'}]])
+    assert.match((await c.ask(method, {threadId: elsewhere, ...more})).error.message, /Open this session first/, method);
+  await w.resume(c, free);
+  const made = (await c.ok('thread/start', {})).thread.id;
+  assert.equal(w.index.get(made).lease, null);
+  await w.say(c, made, 'x');
+  await until(() => c.heard('turn/completed', made).length);
+  const copy = (await c.ok('thread/fork', {threadId: made})).thread.id;
+  assert.equal(w.index.get(copy).lease, null);
+  await w.say(c, copy, 'hold');
+  await until(() => w.held.length);
+  await w.filter.close();
+  assert.equal(w.index.get(copy).turn, null, 'the turn ends with the window');
+  for (const id of [w.s, free, made, copy]) await w.sessions.lend(id, 'C');
+  await assert.rejects(w.sessions.lend(elsewhere, 'C'), {code: 'agent.session_in_use'});
 });

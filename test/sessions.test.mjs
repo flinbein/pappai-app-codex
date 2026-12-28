@@ -33,11 +33,11 @@ async function world(t, {limits = {}, answer, failures = {}, ...options} = {}) {
   });
   const home = codexHome(provider), server = await startServer(t, {provider, home});
   const index = new SessionIndex(join(home, 'sessions.sqlite'));
-  const exec = new ExecBridge(server, {log: () => {}, launch: s => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp', SESSION: s.session}})});
+  const exec = new ExecBridge(server, {log: () => {}, launch: s => ({command: codexBinary(), args: ['exec-server', '--listen', 'stdio'], env: {PATH: process.env.PATH, HOME: '/tmp', SESSION: s.session, LEASE: s.lease}})});
   const gateway = new McpGateway({connect: s => spawnMcp(process.execPath, [FAKE, s.node ?? 'pappai', ...(failures[s.node] ? [failures[s.node]] : [])])});
   const events = [], leases = {}, expired = [];
   const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}),
-    publish: (owner, name, data) => events.push({owner, name, ...data}),
+    publish: ({owner, lessor}, name, data) => events.push({owner, ...(lessor ? {lessor} : {}), name, ...data}),
     readLease: async lease => { if (leases[lease] === 'gone') throw new MethodError('lease_revoked', 'gone'); if (leases[lease]) throw new MethodError('lease_suspended', 'suspended'); },
     onExpired: () => expired.push(1), log: () => {}, ...options});
   t.after(async () => { await sessions.stop(); await Promise.all([exec.stop(), gateway.stop()]); index.close(); });
@@ -99,7 +99,7 @@ test('messages sent at the same moment make one turn', async t => {
 
 test('events tell the end once, after the history has everything', async t => {
   const w = await world(t);
-  const s = await w.create({owner: 'P1'});
+  const s = await w.create({owner: 'P1', lessor: 'A'});
   let atEnd;
   const {turn} = await w.send(s, 'run sleep 0.4; echo hi');
   const seen = new Promise(r => { const wait = setInterval(() => { if (w.named('session.turn.output').length) { clearInterval(wait); r(); } }, 1); });
@@ -107,7 +107,7 @@ test('events tell the end once, after the history has everything', async t => {
   atEnd = (await w.server.rpc('thread/items/list', {threadId: s})).data.map(e => e.item.type);
   assert.deepEqual(atEnd, ['userMessage', 'commandExecution', 'agentMessage']);
   await sleep(300);
-  assert.deepEqual(w.named('session.turn').map(e => [e.owner, e.turn, e.state, e.status]), [['P1', turn, 'working', undefined], ['P1', turn, 'ended', 'completed']]);
+  assert.deepEqual(w.named('session.turn').map(e => [e.owner, e.lessor, e.turn, e.state, e.status]), [['P1', 'A', turn, 'working', undefined], ['P1', 'A', turn, 'ended', 'completed']]);
   assert.deepEqual(w.named('session.turn.output').map(e => [e.turn, e.status, e.output]), [[turn, 'completed', 'ran']]);
   const order = w.events.map(e => e.name + (e.state ?? ''));
   assert.deepEqual(order.slice(-3), ['session.changed', 'session.turnended', 'session.turn.output']);
@@ -213,12 +213,12 @@ test('an idle session is put away and comes back', async t => {
 
 test('a fork takes the history up to a turn, the lease and the owner', async t => {
   const w = await world(t);
-  const s = await w.create({owner: 'P1', title: 'Old', settings: {instructions: 'FIRST RULE'}});
+  const s = await w.create({owner: 'P1', lessor: 'A', title: 'Old', settings: {instructions: 'FIRST RULE'}});
   const one = await w.run(s, 'one');
   await w.run(s, 'two');
   const {session: f} = await w.sessions.fork(w.index.get(s), {turn: one.turn, title: 'New', settings: {instructions: 'SECOND RULE', effort: 'low'}, access: ACCESS});
   const row = w.index.get(f);
-  assert.deepEqual([row.owner, row.lease, row.title, row.state.forkedFrom, row.settings.effort, row.state.lastTurn], ['P1', 'L', 'New', s, 'low', one.turn]);
+  assert.deepEqual([row.owner, row.lessor, row.lease, row.title, row.state.forkedFrom, row.settings.effort, row.state.lastTurn], ['P1', 'A', 'L', 'New', s, 'low', one.turn]);
   assert.equal((await w.run(f, 'three')).output, 're:three');
   const text = JSON.stringify(w.provider.requests.at(-1).input);
   assert.ok(text.includes('FIRST RULE') && text.includes('SECOND RULE') && text.includes('re:one') && !text.includes('re:two'));
@@ -450,4 +450,65 @@ test('an image takes one of the turns of the account', async t => {
   await w.send(s, 'hold');
   assert.throws(() => w.sessions.slot(), {code: 'agent.busy'});
   await w.holding(); w.held[0]();
+});
+
+// ---- Sessions without a lease
+
+const outputs = w => JSON.stringify(w.provider.requests.at(-1).input.filter(i => i.type.endsWith('_output')).at(-1).output);
+
+test('an unbound session works with what each window lends, in the folder of that window', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A', settings: {cwd: '/tmp'}});
+  assert.deepEqual([w.index.get(s).lease, w.index.get(s).lessor], [null, null]);
+  await w.run(s, 'run echo "<$LEASE $PWD>"; (sleep 987 &)');
+  assert.ok(outputs(w).includes('<A /tmp>'));
+  await w.sessions.takeBack(s);
+  for (const work of [() => w.send(s, 'x'), () => w.sessions.attach({session: s}, ACCESS), () => w.sessions.compact({session: s}, ACCESS), () => w.sessions.fork({session: s}, {access: ACCESS})]) await assert.rejects(work(), {code: 'lease_required'});
+  await w.sessions.lend(s, 'B', {cwd: '/var'});
+  await w.run(s, 'run echo "<$LEASE $PWD>"; ps -o args | grep -c "[s]leep 987"');
+  assert.match(outputs(w), /<B \/var>\\n0/);
+  assert.ok(JSON.stringify(w.provider.requests.at(-1).input).includes('<A /tmp>'), 'the history stays');
+  assert.equal(w.index.get(s).settings.cwd, '/var');
+});
+
+test('an unbound session is in one window at a time', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A'});
+  await w.sessions.lend(s, 'A');
+  await assert.rejects(w.sessions.lend(s, 'B', {cwd: '/var'}), {code: 'agent.session_in_use'});
+  assert.equal(w.index.get(s).settings.cwd, undefined);
+  assert.equal((await w.run(s, 'x')).status, 'completed');
+  await assert.rejects(w.sessions.lend(await w.create(), 'B'), {code: 'invalid_input'});
+  await assert.rejects(w.sessions.lend('none', 'B'), {code: 'agent.session_not_found'});
+});
+
+test('taking the lease back ends the turn and its processes', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A'});
+  const detach = await w.sessions.attach({session: s}, ACCESS), {turn} = await w.send(s, 'run sleep 988; echo never');
+  await sleep(1000);
+  const end = w.sessions.wait(s, turn);
+  await w.sessions.takeBack(s);
+  detach();
+  assert.equal((await end).status, 'interrupted');
+  assert.deepEqual([w.sessions.loaded, w.index.get(s).turn], [0, null]);
+  await w.sessions.lend(s, 'B');
+  const next = await w.run(s, 'run echo "<$LEASE>"; ps -o args | grep -c "[s]leep 988"');
+  assert.equal(next.status, 'completed');
+  assert.match(outputs(w), /<B>\\n0/);
+});
+
+test('a copy of an unbound session is unbound and works in the same window', async t => {
+  const w = await world(t), s = await w.create({lease: null, lent: 'A'});
+  await w.run(s, 'x');
+  const {session} = await w.sessions.fork({session: s}, {access: ACCESS});
+  assert.equal(w.index.get(session).lease, null);
+  assert.equal((await w.run(session, 'run echo "<$LEASE>"')).status, 'completed');
+  assert.ok(outputs(w).includes('<A>'));
+});
+
+test('unbound sessions that nobody used for long are deleted, the others stay', async t => {
+  const w = await world(t), day = 864e5, make = async (fields, age) => { const s = await w.create(fields); w.index.update(s, {updatedAt: Date.now() - age * day}); return s; };
+  const unbound = {lease: null, lent: 'A'};
+  const old = await make(unbound, 31), open = await make(unbound, 31), recent = await make(unbound, 29), bound = await make({}, 99);
+  for (const s of [old, recent]) await w.sessions.takeBack(s);
+  await w.sessions.sweepUnbound(30);
+  assert.deepEqual([old, open, recent, bound].map(s => w.index.get(s) !== null), [false, true, true, true]);
 });

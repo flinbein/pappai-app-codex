@@ -23,13 +23,15 @@ export class Sessions {
   #sending = new Map();
   // How many windows show a session; it stays loaded for them.
   #held = new Map();
+  // The lease that a window lends to an unbound session, while the window is open.
+  #lent = new Map();
   // Tasks without a session: {lease, failure, stop()}.
   #tasks = new Set();
 
   /**
    * @param {object} options
    * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
-   * @param {(owner: string | null, name: string, data: object) => void} options.publish
+   * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
    * @param {(lease: string, args: object, signal: AbortSignal) => Promise<object>} options.draw  makes an image for an agent, with the files of its lease
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    */
@@ -62,7 +64,7 @@ export class Sessions {
     this.#queues.set(session, settled);
     return next;
   }
-  #publish(live, name, data) { if (!live.hidden) this.#o.publish(live.owner, name, {session: live.session, ...data}); }
+  #publish(live, name, data) { if (!live.hidden) this.#o.publish(live, name, {session: live.session, ...data}); }
   #changed(live) { live.timer ??= setTimeout(() => this.#flush(live), CHANGED_MS); }
   #flush(live) {
     if (!live.timer) return;
@@ -115,8 +117,8 @@ export class Sessions {
       const data = {session: row.session, turn: row.turn, status: 'failed', error: RESTARTED};
       this.#o.index.cut(row.session);
       this.#o.index.update(row.session, {state: {...row.state, lastTurn: row.turn}});
-      this.#o.publish(row.owner, 'session.turn', {...data, state: 'ended'});
-      this.#o.publish(row.owner, 'session.turn.output', data);
+      this.#o.publish(row, 'session.turn', {...data, state: 'ended'});
+      this.#o.publish(row, 'session.turn.output', data);
     }
   }
   /** The result of a turn that was sent here and has not been followed by another one. */
@@ -144,13 +146,13 @@ export class Sessions {
     if (live.generation === this.#generation) await this.#o.server.rpc('thread/unsubscribe', {threadId: live.session}).catch(() => {});
   }
   /** The connections that a session needs, before Codex knows of it. */
-  async #open({owner, lease, settings, access, envKey, names, hidden = false}) {
+  async #open({owner, lessor = null, lease, settings, access, envKey, names, hidden = false}) {
     this.#running();
     const link = await this.#o.gateway.open({lease, mcpLease: access.mcpLease, mcp: access.mcp, pappai: access.pappai, names,
       // Without a lease there is no file to draw into.
       draw: access.imagegen && lease ? (args, signal) => this.#o.draw(lease, args, signal) : null});
     const env = lease ? await this.#o.exec.open({lease, cwd: settings.cwd ?? '/tmp', ...(envKey ? {key: envKey} : {})}) : null;
-    return {session: null, owner, hidden, access, link, env, turn: null, last: null, info: null, running: new Map(), timer: null, idle: null, usage: null, generation: -1};
+    return {session: null, owner, lessor, hidden, access, link, env, turn: null, last: null, info: null, running: new Map(), timer: null, idle: null, usage: null, generation: -1};
   }
   #adopt(live, session) {
     live.session = session;
@@ -171,7 +173,7 @@ export class Sessions {
     // Other connections since the last turn: they count from the next one.
     if (live && !live.turn && !isDeepStrictEqual(live.access, access)) { await this.#unload(live); live = null; }
     if (!live) {
-      live = await this.#open({owner: row.owner, lease: row.lease, settings: row.settings, access, envKey: row.state.env, names: row.state.names});
+      live = await this.#open({owner: row.owner, lessor: row.lessor, lease: this.#leaseOf(row), settings: row.settings, access, envKey: row.state.env, names: row.state.names});
       if (access.mcp.length) {
         const {link} = live, known = access.mcp.every(({node}) => row.state.names?.[node]);
         const checked = link.probe().then(mcp => {
@@ -228,9 +230,12 @@ export class Sessions {
     } finally { this.#slots--; }
   }
 
-  async create({owner = null, lease, title = null, settings, access, strict = false}) {
+  /** lent: a session without a lease of its own, already open in the window that lends this one. */
+  async create({owner = null, lessor = null, lease: own, lent, title = null, settings, access, strict = false}) {
+    const lease = own ?? lent;
+    if (!own) lessor = null;
     await this.#o.readLease(lease);
-    const live = await this.#open({owner, lease, settings, access});
+    const live = await this.#open({owner, lessor, lease, settings, access});
     let session = null;
     try {
       const mcp = await live.link.probe(), missing = mcp.filter(m => !m.ok);
@@ -241,7 +246,8 @@ export class Sessions {
       session = thread.id;
       // Without a name Codex writes the thread only with its first turn, and a restart would lose the session.
       await this.#o.server.rpc('thread/name/set', {threadId: session, name: title || '-'});
-      this.#o.index.add({session, owner, lease, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
+      this.#o.index.add({session, owner, lessor, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
+      if (!own) this.#lent.set(session, lent);
       this.#adopt(live, session);
       await this.#confirm(session, lease);
       this.#publish(live, 'sessions.changed', {change: 'created'});
@@ -271,7 +277,7 @@ export class Sessions {
   async #send({session}, {input, turn, access, clientId}) {
     const row = this.#o.index.get(session);
     if (!row) throw new MethodError('agent.session_not_found', 'No such session');
-    await this.#o.readLease(row.lease);
+    await this.#o.readLease(this.#leaseOf(row));
     let live = this.#live.get(session);
     if (turn !== undefined && turn !== 'new' && live?.turn?.id !== turn) throw new MethodError('agent.turn_ended', 'The turn has ended');
     if (live?.turn) {
@@ -334,7 +340,7 @@ export class Sessions {
       await this.#queue(session, async () => {
         const row = this.#o.index.get(session);
         if (!row) throw new MethodError('agent.session_not_found', 'No such session');
-        await this.#o.readLease(row.lease);
+        await this.#o.readLease(this.#leaseOf(row));
         const live = await this.#load(row, access);
         clearTimeout(live.idle);
       });
@@ -347,7 +353,7 @@ export class Sessions {
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session);
       if (!row) throw new MethodError('agent.session_not_found', 'No such session');
-      await this.#o.readLease(row.lease);
+      await this.#o.readLease(this.#leaseOf(row));
       const running = this.#live.get(session)?.turn;
       if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
       this.#free();
@@ -359,13 +365,13 @@ export class Sessions {
   async rename(row, title) {
     await this.#o.server.rpc('thread/name/set', {threadId: row.session, name: title || '-'});
     this.#o.index.update(row.session, {title});
-    this.#o.publish(row.owner, 'sessions.changed', {session: row.session, change: 'updated'});
+    this.#o.publish(row, 'sessions.changed', {session: row.session, change: 'updated'});
   }
   async set(row, settings) {
     this.#o.index.update(row.session, {settings: sessionSettings(row.settings, settings)});
     // For the terminals that show it; the next turn takes the settings from the index.
     if (this.#live.get(row.session)?.generation === this.#generation) await this.#o.server.rpc('thread/settings/update', {threadId: row.session, ...settings}).catch(e => this.#o.log(`the settings of a session were not shown: ${e.code}`));
-    this.#o.publish(row.owner, 'sessions.changed', {session: row.session, change: 'updated'});
+    this.#o.publish(row, 'sessions.changed', {session: row.session, change: 'updated'});
   }
 
   async #has(session, turn) {
@@ -379,12 +385,12 @@ export class Sessions {
   #part(row, turn) { return turn ? {lastTurnId: turn} : row.turn ? {beforeTurnId: row.turn} : {}; }
 
   async fork({session}, {turn, title, settings = {}, access}) {
-    const row = this.#o.index.get(session);
-    await this.#o.readLease(row.lease);
+    const row = this.#o.index.get(session), lease = this.#leaseOf(row);
+    await this.#o.readLease(lease);
     if (turn === row.turn && turn) throw new MethodError('agent.busy', 'This turn is running');
     if (turn && !await this.#has(session, turn)) throw new MethodError('agent.turn_not_found', 'No such turn in this session');
     const merged = sessionSettings(row.settings, settings);
-    const live = await this.#open({owner: row.owner, lease: row.lease, settings: merged, access, names: row.state.names});
+    const live = await this.#open({owner: row.owner, lessor: row.lessor, lease, settings: merged, access, names: row.state.names});
     const lastTurn = turn ?? row.state.lastTurn;
     let fork = null;
     try {
@@ -396,10 +402,11 @@ export class Sessions {
       await this.#o.server.rpc('thread/name/set', {threadId: fork, name: title || row.title || '-'});
       // The instructions of a fork are those of its source; new ones follow the history.
       if (settings.instructions && lastTurn) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
-      this.#o.index.add({session: fork, owner: row.owner, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: row.preview, settings: merged,
+      this.#o.index.add({session: fork, owner: row.owner, lessor: row.lessor, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: row.preview, settings: merged,
         state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, access, forkedFrom: session, ...(lastTurn ? {lastTurn} : {})}});
+      if (!row.lease) this.#lent.set(fork, lease);
       this.#adopt(live, fork);
-      await this.#confirm(fork, row.lease);
+      await this.#confirm(fork, lease);
       this.#publish(live, 'sessions.changed', {change: 'created'});
       return {session: fork, mcp};
     } catch (e) {
@@ -409,23 +416,27 @@ export class Sessions {
     }
   }
 
+  /** Ends the turn and takes the session out of Codex. */
+  async #halt(live) {
+    if (live.turn) {
+      const {done} = live.turn;
+      await this.interrupt(live).catch(() => {});
+      let timer;
+      await Promise.race([done.promise, new Promise(r => { timer = setTimeout(r, 5000); })]);
+      clearTimeout(timer);
+      if (live.turn) this.#finish(live, {turn: live.turn.id, status: 'interrupted'});
+    }
+    await this.#unload(live);
+  }
+
   delete({session}) {
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session), live = this.#live.get(session);
       if (!row) return;
-      if (live) {
-        if (live.turn) {
-          const {done} = live.turn;
-          await this.interrupt(row).catch(() => {});
-          let timer;
-          await Promise.race([done.promise, new Promise(r => { timer = setTimeout(r, 5000); })]);
-          clearTimeout(timer);
-          if (live.turn) this.#finish(live, {turn: live.turn.id, status: 'interrupted'});
-        }
-        await this.#unload(live);
-      }
+      if (live) await this.#halt(live);
+      this.#lent.delete(session);
       this.#o.index.remove(session);
-      this.#o.publish(row.owner, 'sessions.changed', {session, change: 'deleted'});
+      this.#o.publish(row, 'sessions.changed', {session, change: 'deleted'});
       this.#leftovers.add(session);
       await this.sweep();
     });
@@ -505,6 +516,44 @@ export class Sessions {
   }
 
   // ---- Leases
+
+  /** With what a session works: its own lease, or the one that the window with an unbound session lends. */
+  #leaseOf({session, lease}) {
+    const works = lease ?? this.#lent.get(session);
+    if (!works) throw new MethodError('lease_required', 'This session has no lease of its own. It works only in a terminal that was opened with your permissions');
+    return works;
+  }
+  /** Opens an unbound session for a window. The same lease is the same window. */
+  lend(session, lease, {cwd} = {}) {
+    return this.#queue(session, async () => {
+      const row = this.#o.index.get(session);
+      if (!row) throw new MethodError('agent.session_not_found', 'No such session');
+      if (row.lease) throw new MethodError('invalid_input', 'This session has a lease of its own');
+      const other = this.#lent.get(session);
+      if (other && other !== lease) throw new MethodError('agent.session_in_use', 'This session is open in another window');
+      await this.#o.readLease(lease);
+      if (cwd !== undefined && cwd !== row.settings.cwd) {
+        // The folder of a loaded session is part of its environment.
+        const live = this.#live.get(session);
+        if (live) await this.#halt(live);
+        this.#o.index.update(session, {settings: {...row.settings, cwd}});
+      }
+      this.#lent.set(session, lease);
+    });
+  }
+  /** The window is closed: nothing goes on with its lease. */
+  async takeBack(session) {
+    // A message that is just being sent must not start a turn after this.
+    await this.interrupt({session}).catch(() => {});
+    await this.#queue(session, async () => {
+      const live = this.#live.get(session);
+      if (live) await this.#halt(live);
+      this.#lent.delete(session);
+    });
+  }
+  async sweepUnbound(days) {
+    for (const row of this.#o.index.unbound(Date.now() - days * 864e5)) if (!this.#lent.has(row.session)) await this.delete(row);
+  }
 
   async leaseClosed(lease) {
     this.#failTasks(lease, new MethodError('lease_revoked', 'The lease of the task is closed'));

@@ -12,10 +12,9 @@ export function errorText(error) {
 }
 
 export function createReads({server, index, running = () => []}) {
-  const summary = (row, direct) => ({
+  const summary = row => ({
     session: row.session, title: row.title, ...(row.preview !== null ? {preview: row.preview} : {}), createdAt: row.createdAt, updatedAt: row.updatedAt,
     turn: row.turn ? {id: row.turn, state: 'working'} : row.state.lastTurn ? {id: row.state.lastTurn, state: 'ended'} : null,
-    ...(direct ? {owner: row.owner} : {}),
   });
   const size = row => { try { return statSync(row.state.path).size; } catch { return 0; } };
 
@@ -49,13 +48,14 @@ export function createReads({server, index, running = () => []}) {
 
   return {
     size, output,
-    list({owner, direct = false, ...page}) {
-      const {rows, cursor} = index.list({...page, ...(direct ? {} : {owner})});
-      return {sessions: rows.map(r => summary(r, direct)), ...(cursor ? {cursor} : {})};
+    /** leases: for the list of a terminal, which says with what a session works. */
+    list({leases = false, ...page}) {
+      const {rows, cursor} = index.list(page);
+      return {sessions: rows.map(r => ({...summary(r), ...(leases ? {lease: r.lease, cwd: r.settings.cwd ?? null} : {})})), ...(cursor ? {cursor} : {})};
     },
-    get(row, {direct = false} = {}) {
+    get(row) {
       const {usage, mcp = [], forkedFrom} = row.state;
-      return {...summary(row, direct), settings: row.settings, ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(usage ? {usage} : {}), size: size(row), mcp};
+      return {...summary(row), settings: row.settings, ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(usage ? {usage} : {}), size: size(row), mcp};
     },
     async history(row, page) {
       const {items, before, after} = await readHistory(server, row.session, page, running(row.session));

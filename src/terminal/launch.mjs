@@ -41,7 +41,7 @@ export function launchTerminal({lease, session, dir, cwd = '/tmp', binary = code
 }
 
 /** options: those of openFilter without its places. */
-export async function openTerminal({row, ...options}) {
+export async function openTerminal({row, lent, ...options}) {
   mkdirSync(WINDOWS, {recursive: true, mode: 0o700});
   const dir = mkdtempSync(join(WINDOWS, 'w'));
   const clear = () => remove(dir, options.log);
@@ -49,8 +49,8 @@ export async function openTerminal({row, ...options}) {
     for (const d of ['home', 'daemon', 'home/app-server-control']) mkdirSync(join(dir, d), {mode: 0o700});
     writeFileSync(join(dir, 'home/config.toml'), CONFIG);
     symlinkSync(`${DAEMON}/${SOCKET}`, join(dir, 'home/app-server-control/app-server-control.sock'));
-    const filter = await openFilter({...options, row, home: HOME, socketPath: join(dir, 'daemon', SOCKET)});
+    const filter = await openFilter({...options, row, lent, home: HOME, socketPath: join(dir, 'daemon', SOCKET)});
     let closing;
-    return {...launchTerminal({lease: row.lease, session: row.session, dir, cwd: row.settings.cwd}), ended: filter.closed, close: () => closing ??= filter.close().then(clear)};
+    return {...launchTerminal({lease: row.lease ?? lent, session: row.session, dir, cwd: row.settings.cwd}), ended: filter.closed, close: () => closing ??= filter.close().then(clear)};
   } catch (e) { clear(); throw e; }
 }

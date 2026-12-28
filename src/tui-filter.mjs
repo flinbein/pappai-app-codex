@@ -48,19 +48,36 @@ function showNews(method, params, row) {
 /**
  * @param {object} options
  * @param {import('./sessions.mjs').Sessions} options.sessions
- * @param {object} options.row the session that the window opens; its lease and owner bound what the window sees
+ * @param {object} options.row the session that the window opens; its lease and owner bound what the window sees. Without a lease the
+ *   window sees the unbound sessions of the owner, and lends them `lent`
+ * @param {string} [options.lent] the lease of the window, for unbound sessions
  * @param {import('./sessions.mjs').Access} options.access
  * @param {(path: string, options: object) => Promise<Buffer>} options.readFile with the rights of the lease
  * @param {string} options.socketPath
  * @param {string} [options.home] the folder of Codex in the sandbox of the terminal
  */
-export async function openFilter({sessions, server, index, row: {session: first, lease, owner}, access, readFile, socketPath, home = '/run/codex-home', log = m => console.error(m)}) {
+export async function openFilter({sessions, server, index, row: {session: first, lease, owner}, lent = null, access, readFile, socketPath, home = '/run/codex-home', log = m => console.error(m)}) {
   const mine = id => {
     const row = typeof id === 'string' ? index.get(id) : null;
     if (!row || row.lease !== lease || row.owner !== owner) throw none();
     return row;
   };
-  const all = () => index.byLease(lease).filter(r => r.lease === lease && r.owner === owner).sort((a, b) => b.updatedAt - a.updatedAt);
+  const all = () => index.of({lease, owner});
+  /** The unbound sessions that work with the lease of this window until it closes. */
+  const borrowed = new Set();
+  let closing = null;
+  async function borrow(id) {
+    if (lease || borrowed.has(id)) return;
+    await sessions.lend(id, lent);
+    if (closing) { await sessions.takeBack(id); throw none(); }
+    borrowed.add(id);
+  }
+  /** What another window has open works with the lease of that one: here it can only be read. */
+  const working = id => {
+    const row = mine(id);
+    if (!lease && !borrowed.has(id)) throw invalid('Open this session first');
+    return row;
+  };
 
   /** A turn of the window. `localImage` must never reach Codex: it would read the file here, beside the sign-in. */
   async function inputOf(items) {
@@ -133,6 +150,8 @@ export async function openFilter({sessions, server, index, row: {session: first,
 
     async #show(id, params = {}) {
       // Also for one that is open: after a restart of Codex the first to load it decides about its connections.
+      mine(id);
+      await borrow(id);
       const detach = await sessions.attach(mine(id), access);
       if (this.#closed) detach(); else { this.#open.get(id)?.(); this.#open.set(id, detach); }
       this.#current = id;
@@ -150,8 +169,8 @@ export async function openFilter({sessions, server, index, row: {session: first,
       return server.rpc(method, {threadId, ...(cursor != null ? {cursor} : {}), ...pick(params, names)});
     }
     async #send({threadId, input, clientUserMessageId}, turn) {
-      mine(threadId);
-      return inTurn(async () => sessions.send(mine(threadId), {input: await inputOf(input), access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})}));
+      working(threadId);
+      return inTurn(async () => sessions.send(working(threadId), {input: await inputOf(input), access, ...(turn !== undefined ? {turn} : {}), ...(UUID.test(clientUserMessageId) ? {clientId: clientUserMessageId} : {})}));
     }
 
     requests = {
@@ -205,22 +224,22 @@ export async function openFilter({sessions, server, index, row: {session: first,
       'thread/start': async ({ephemeral}) => {
         // The terminal thinks up a title this way. Refused, it takes the first message instead.
         if (ephemeral) throw invalid('Temporary sessions are not available in this terminal');
-        const {settings} = mine(index.get(this.#current) ? this.#current : first);
-        return this.#show((await sessions.create({owner, lease, settings, access})).session);
+        const {settings, lessor} = mine(index.get(this.#current) ? this.#current : first);
+        return this.#show((await sessions.create({owner, lessor, lease, ...(lease ? {} : {lent}), settings, access})).session);
       },
       'thread/fork': async ({threadId, lastTurnId, beforeTurnId}) => {
-        const row = mine(threadId);
+        const row = working(threadId);
         if (beforeTurnId) throw invalid('Editing an earlier message is not supported here. Use /fork, or send a new message');
         return this.#show((await sessions.fork(row, {access, ...(text(lastTurnId) ? {turn: lastTurnId} : {})})).session);
       },
       'thread/unsubscribe': ({threadId}) => { mine(threadId); this.#release(threadId); return {status: 'unsubscribed'}; },
-      'thread/name/set': async ({threadId, name}) => { const row = mine(threadId); await sessions.rename(row, text(name) ? name : null); return {}; },
+      'thread/name/set': async ({threadId, name}) => { const row = working(threadId); await sessions.rename(row, text(name) ? name : null); return {}; },
       'thread/settings/update': async ({threadId, model, effort}) => {
-        const row = mine(threadId), settings = {...(text(model) ? {model} : {}), ...(text(effort) ? {effort} : {})};
+        const row = working(threadId), settings = {...(text(model) ? {model} : {}), ...(text(effort) ? {effort} : {})};
         if (Object.keys(settings).length) await sessions.set(row, settings);
         return {};
       },
-      'thread/compact/start': async ({threadId}) => { await sessions.compact(mine(threadId), access); return {}; },
+      'thread/compact/start': async ({threadId}) => { await sessions.compact(working(threadId), access); return {}; },
 
       // The side pane, which opens a link to a file. The app-server would read the disk of the main APP.
       'fs/readFile': async ({path}) => {
@@ -235,7 +254,7 @@ export async function openFilter({sessions, server, index, row: {session: first,
         // In the words of Codex: the terminal then sends the message as a new turn.
         try { return {turnId: (await this.#send(p, p.expectedTurnId)).turn}; } catch (e) { throw e.code === 'agent.turn_ended' ? invalid('no active turn to steer') : e; }
       },
-      'turn/interrupt': async ({threadId, turnId}) => { const row = mine(threadId); if (row.turn === turnId) await sessions.interrupt(row); return {}; },
+      'turn/interrupt': async ({threadId, turnId}) => { const row = working(threadId); if (row.turn === turnId) await sessions.interrupt(row); return {}; },
       // An error would end the terminal, and an answer without a turn would let it wait for one.
       'thread/shellCommand': ({threadId}) => {
         const row = mine(threadId);
@@ -284,16 +303,16 @@ export async function openFilter({sessions, server, index, row: {session: first,
   const news = (method, params) => { for (const w of windows) w.news(method, params); };
   const lost = () => { for (const w of windows) w.lost(); }, back = () => { for (const w of windows) w.back(); };
   server.on('notification', news).on('lost', lost).on('back', back);
-  let closing = null;
   const close = () => closing ??= (async () => {
     server.off('notification', news).off('lost', lost).off('back', back);
     for (const w of windows) w.close();
     windows.clear();
+    await Promise.all([...borrowed].map(id => sessions.takeBack(id).catch(e => log(`an unbound session was not closed: ${e.code ?? e.message}`))));
     http.closeAllConnections();
     await new Promise(r => http.close(r));
     rmSync(socketPath, {force: true});
     done.resolve();
   })();
-  try { await new Promise((resolve, reject) => { http.once('error', reject); http.listen(socketPath, resolve); }); } catch (e) { await close(); throw e; }
+  try { await borrow(first); await new Promise((resolve, reject) => { http.once('error', reject); http.listen(socketPath, resolve); }); } catch (e) { await close(); throw e; }
   return {closed: done.promise, close};
 }

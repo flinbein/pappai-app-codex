@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { leaseFiles } from '@flinbein/pappai-agent-kit/files';
-import { SessionIndex, sweepLeases } from '@flinbein/pappai-agent-kit/sessions';
+import { SessionIndex, learnLessors, sweepLeases } from '@flinbein/pappai-agent-kit/sessions';
 import { Account } from './account.mjs';
 import { ExecBridge } from './exec-bridge.mjs';
 import { Images } from './images.mjs';
@@ -51,21 +51,29 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
   clearWindows(log);
   account.onChange(onStatus);
   await server.ready;
+  // The end of a turn is told to the owner of its session.
+  await learnLessors(runtime, index);
   sessions.recover();
   void sweepLeases(runtime, index, row => sessions.delete(row)).then(async () => sessions.sweep(await strays(server, index))).catch(e => log(`old sessions were not cleared: ${e.code ?? e.message}`));
+  const sweepUnbound = () => sessions.sweepUnbound(limits().unboundDays).catch(e => log(`unused sessions were not deleted: ${e.code ?? e.message}`));
+  void sweepUnbound();
+  const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
+  daily.unref();
   return {
     server, account, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s)}),
     status: async () => ({...await account.status(), version: server.version}),
-    async openTerminal({row, access}) {
-      const files = await leaseFiles(row.lease);
+    /** lent, cwd: for an unbound session, the lease of the window and the folder. */
+    async openTerminal({row, access, lent, cwd}) {
+      if (!row.lease) { await sessions.lend(row.session, lent, {cwd}); row = index.get(row.session); }
+      const files = await leaseFiles(row.lease ?? lent);
       try {
-        const {close, ...window} = await openTerminal({row, access, sessions, server, index, readFile: files.read, log});
+        const {close, ...window} = await openTerminal({row, lent, access, sessions, server, index, readFile: files.read, log});
         const end = async () => { windows.delete(end); try { await close(); } finally { files.close(); } };
         windows.add(end);
         if (stopped) { await end(); throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
         return {...window, close: end};
       } catch (e) { files.close(); throw e; }
     },
-    async stop(options) { stopped = true; await Promise.all([...windows].map(end => end())); await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
+    async stop(options) { stopped = true; clearInterval(daily); await Promise.all([...windows].map(end => end())); await sessions.stop(options); await Promise.all([exec.stop(), gateway.stop(), server.stop()]); index.close(); },
   };
 }
