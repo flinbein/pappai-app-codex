@@ -4,7 +4,7 @@ import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
-import { HANDOFF, serviceInstructions } from './instructions.mjs';
+import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { RESTARTED, errorText } from './read.mjs';
 
 const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000;
