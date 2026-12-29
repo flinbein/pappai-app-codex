@@ -7,7 +7,7 @@ import { createBridge, spawnMcp } from '@flinbein/pappai-agent-kit/bridge';
 import { readLines } from '@flinbein/pappai-agent-kit/lines';
 import { ImageServer } from './image-server.mjs';
 
-const PAPPAI_TOOLS = ['me', 'discover', 'help', 'call', 'stream_open', 'stream_read', 'stream_write', 'stream_resize', 'stream_close_input', 'stream_cancel'].map(n => `pappai_${n}`).join();
+const PAPPAI_TOOLS = ['me', 'discover', 'help', 'call', 'stream_open', 'stream_read', 'stream_write', 'stream_resize', 'stream_close_input', 'stream_cancel', 'send_file', 'request_file'].map(n => `pappai_${n}`).join();
 // An image is given up after 300 seconds; its error should arrive first.
 const TOOL_SEC = 3600, IMAGE_SEC = 330;
 const PROBE_MS = 10_000, BODY_LIMIT = 64 * 1024 * 1024;
