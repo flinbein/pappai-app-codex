@@ -73,6 +73,12 @@ The pages **Connections**, **Settings** and **Limits** of `codex.terminal` chang
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
 | `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4), `unboundDays` (30): a session without a lease of its own is deleted after so many days without use |
 
+### A model that the account does not have
+
+OpenAI may take a model away, and another account may have other models. A session with such a model works with the default model of the account, and with its default effort when it does not know the chosen one. The choice stays: once the account has the model again, the session goes back to it. A session without a choice moves to the default model of the account for good.
+
+The first answer of `agent.session.send` after the change says so in `warnings`, the terminal shows it, and `agent.session.get` gives the model in `usedModel`. When Codex still lists a model and refuses it, that one turn fails, and the next one uses the default model.
+
 ### Hidden models
 
 Codex keeps some models of the account out of its list, mostly older ones. Here they are at the end of the list in **Settings** and in `/model`, marked "Hidden by Codex"; `agent.models` gives them with `"hidden": true`. OpenAI decides whether the account may use one.

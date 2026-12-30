@@ -48,8 +48,9 @@ async function start({server, runtime, home, publish, limits, onStatus, log}) {
     const files = await leaseFiles(lease);
     try { return await images.drawTo({...args, files, signal}); } finally { files.close(); }
   };
-  const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), log});
+  const sessions = new Sessions({server, index, exec, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), models: () => listModels(server), log});
   clearWindows(log);
+  account.onChange(() => sessions.accountChanged());
   account.onChange(onStatus);
   await server.ready;
   // The end of a turn is told to the owner of its session.

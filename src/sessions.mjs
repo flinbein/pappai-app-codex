@@ -7,7 +7,7 @@ import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { RESTARTED, errorText } from './read.mjs';
 
-const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000;
+const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000, MODELS_MS = 5 * 60_000, REFUSED_MS = 60 * 60_000;
 const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'failed'};
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 /** A message is a text, or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
@@ -78,6 +78,41 @@ export class Sessions {
     this.#publish(live, 'session.changed', {});
   }
 
+  // ---- Models
+
+  #models = null;
+  /** Models that Codex lists and refused all the same, with the time. */
+  #refused = new Map();
+  /** Another account has other models. */
+  accountChanged() { this.#models = null; this.#refused.clear(); }
+  /** The models of the account, or null when Codex does not tell. */
+  async #offered() {
+    if (!this.#o.models) return null;
+    if (!this.#models || Date.now() - this.#models.at > MODELS_MS) {
+      const made = this.#models = {at: Date.now(), list: this.#o.models()};
+      made.list.catch(() => { if (this.#models === made) this.#models = null; });
+    }
+    return this.#models.list.catch(() => null);
+  }
+  /** The settings for the next turn: the default model instead of one that the account does not have. The choice itself stays. */
+  async #usable(settings, live) {
+    // Without a choice Codex stays with the default of the time when the thread was made.
+    const model = settings.model ?? live.own;
+    if (!model) return settings;
+    const models = await this.#offered(), lost = Date.now() - (this.#refused.get(model) ?? -Infinity) < REFUSED_MS;
+    if (!models || (!lost && models.some(m => m.id === model))) return settings;
+    const other = models.find(m => m.isDefault);
+    if (!other || other.id === model) return settings;
+    return {...settings, model: other.id, ...(settings.effort && !other.efforts.includes(settings.effort) ? {effort: other.defaultEffort} : {})};
+  }
+  /** Remembers which model a session works with when it is not the chosen one. Returns what to tell about it, once. */
+  #using(session, {chosen, model}) {
+    const row = this.#o.index.get(session), usedModel = model === chosen ? undefined : model;
+    if (!row || row.state.usedModel === usedModel) return null;
+    this.#o.index.update(session, {state: {...row.state, usedModel}});
+    return usedModel ? `The account does not have the model "${chosen}". This session works with "${usedModel}" until it is back or another one is chosen` : null;
+  }
+
   // ---- Turns
 
   #begin(live, id) {
@@ -94,7 +129,12 @@ export class Sessions {
     if (live.turn?.id !== turn.id) return;
     const status = STATUS[turn.status] ?? 'failed', info = turn.error?.codexErrorInfo;
     if (info === 'unauthorized' || Object.values(typeof info === 'object' && info || {}).some(v => v?.httpStatusCode === 401)) this.#o.onExpired();
-    this.#finish(live, {turn: turn.id, status, ...(status === 'completed' && live.turn.output !== undefined ? {output: live.turn.output} : {}), ...(status === 'failed' ? {error: errorText(turn.error)} : {})}, info);
+    let error = status === 'failed' ? errorText(turn.error) : null;
+    if (info === 'modelNotFound' && live.model) {
+      this.#refused.set(live.model, Date.now());
+      error += '. The next turn uses the default model of the account. Send the message again';
+    }
+    this.#finish(live, {turn: turn.id, status, ...(status === 'completed' && live.turn.output !== undefined ? {output: live.turn.output} : {}), ...(error !== null ? {error} : {})}, info);
   }
   #cut(live) {
     if (!live.hidden) this.#o.index.cut(live.session);
@@ -196,7 +236,7 @@ export class Sessions {
         ...(row.state.lastTurn ? {} : {developerInstructions: this.#instructions(row.settings, access)})};
       try {
         for (let tries = 0; ; tries++) {
-          try { await this.#o.server.rpc('thread/resume', params); break; } catch (e) {
+          try { live.own = (await this.#o.server.rpc('thread/resume', params)).model; break; } catch (e) {
             if (tries >= 20 || !/is closing/.test(e.message)) throw e;
             await new Promise(r => setTimeout(r, 50));
           }
@@ -227,9 +267,13 @@ export class Sessions {
     this.#free();
     this.#slots++;
     try {
+      live.chosen = settings.model ?? live.own;
+      settings = await this.#usable(settings, live);
+      live.model = settings.model ?? live.own;
       await live.env?.ensure();
       const {turn} = await this.#o.server.rpc('turn/start', {threadId: live.session, input: itemsOf(input), ...(clientId ? {clientUserMessageId: clientId} : {}), environments: live.env ? [live.env.selection] : [], sandboxPolicy: {type: 'externalSandbox'},
         ...(settings.model ? {model: settings.model} : {}), ...(settings.effort ? {effort: settings.effort} : {}), ...(outputSchema ? {outputSchema} : {})});
+      live.own = live.model;
       this.#begin(live, turn.id);
       if (this.#sending.get(live.session)?.stop) await this.interrupt(live);
       return turn.id;
@@ -247,9 +291,10 @@ export class Sessions {
       const mcp = await live.link.probe(), missing = mcp.filter(m => !m.ok);
       if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
       const {roots, hidden, warnings} = await this.#o.project.prepare({lease, settings, environment: live.env.selection.environmentId});
-      const {thread} = await this.#o.server.rpc('thread/start', {cwd: this.#o.server.emptyDir, environments: [], ...(settings.model ? {model: settings.model} : {}),
+      const {thread, model} = await this.#o.server.rpc('thread/start', {cwd: this.#o.server.emptyDir, environments: [], ...(settings.model ? {model: settings.model} : {}),
         developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live, hidden), ...(roots.length ? {selectedCapabilityRoots: roots} : {})});
       session = thread.id;
+      live.own = model;
       // Without a name Codex writes the thread only with its first turn, and a restart would lose the session.
       await this.#o.server.rpc('thread/name/set', {threadId: session, name: title || '-'});
       this.#o.index.add({session, owner, lessor, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
@@ -300,9 +345,9 @@ export class Sessions {
       if (size >= this.#o.limits().maxSessionSize) throw new MethodError('agent.session_too_large', 'The session is too large. Start a new one from agent.session.handoff'); }
     this.#free();
     live = await this.#load(row, access);
-    const id = await this.#start(live, row.settings, input, {clientId});
+    const id = await this.#start(live, row.settings, input, {clientId}), told = this.#using(session, live);
     if (row.preview === null) this.#o.index.update(session, {preview: previewOf(input)});
-    return {turn: id, started: true};
+    return {turn: id, started: true, ...(told ? {warnings: [told]} : {})};
   }
 
   async run(row, {timeoutMs, signal, ...message}) {
@@ -363,7 +408,8 @@ export class Sessions {
       const running = this.#live.get(session)?.turn;
       if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
       this.#free();
-      const live = await this.#load(row, access), {promise, resolve, reject} = Promise.withResolvers();
+      const live = await this.#load(row, access), {promise, resolve, reject} = Promise.withResolvers(), {model} = await this.#usable(row.settings, live);
+      if (model !== row.settings.model) await this.#o.server.rpc('thread/settings/update', {threadId: session, model});
       // Codex answers before it names the turn. Until then a message would meet a turn that nobody knows.
       const timer = setTimeout(() => reject(new MethodError('agent.environment_failed', 'The compaction did not begin')), BEGIN_MS);
       live.begun = resolve;
@@ -404,10 +450,11 @@ export class Sessions {
     let fork = null;
     try {
       const mcp = await live.link.probe();
-      const {thread} = await this.#o.server.rpc('thread/fork', {threadId: session, ...this.#part(row, turn), excludeTurns: true, cwd: this.#o.server.emptyDir, ...(merged.model ? {model: merged.model} : {}), config: this.#config(merged, live, row.state.hidden),
+      const {thread, model} = await this.#o.server.rpc('thread/fork', {threadId: session, ...this.#part(row, turn), excludeTurns: true, cwd: this.#o.server.emptyDir, ...(merged.model ? {model: merged.model} : {}), config: this.#config(merged, live, row.state.hidden),
         // Codex writes the instructions down with the first turn; without one there is nothing to copy.
         ...(lastTurn ? {} : {developerInstructions: this.#instructions(merged, access)})});
       fork = thread.id;
+      live.own = model;
       await this.#o.server.rpc('thread/name/set', {threadId: fork, name: title || row.title || '-'});
       // The instructions of a fork are those of its source; new ones follow the history.
       if (settings.instructions && lastTurn) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
@@ -471,7 +518,8 @@ export class Sessions {
   /** One turn in a thread that Codex does not write down. */
   async #aside(task, live, params, method, {input, settings, outputSchema, signal}) {
     try {
-      const {thread} = await this.#o.server.rpc(method, {cwd: this.#o.server.emptyDir, ephemeral: true, ...params});
+      const {thread, model} = await this.#o.server.rpc(method, {cwd: this.#o.server.emptyDir, ephemeral: true, ...params});
+      live.own = model;
       this.#adopt(live, thread.id);
       if (task.failure) throw task.failure;
       const id = await this.#start(live, settings, input, {outputSchema});

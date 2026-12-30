@@ -22,7 +22,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, what = 'it') { for (const end = Date.now() + 8000; Date.now() < end; await sleep(10)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 
 /** Sessions of two leases and two owners, and a window on the session `s`. */
-async function world(t, {limits = {}, files = {}, access = ACCESS, readFile, lent} = {}) {
+async function world(t, {limits = {}, files = {}, access = ACCESS, readFile, lent, models} = {}) {
   const held = [];
   const provider = await fakeProvider(t, async (_, last) => {
     if (last.includes('_output')) return {text: 'ran'};
@@ -36,7 +36,7 @@ async function world(t, {limits = {}, files = {}, access = ACCESS, readFile, len
   const gateway = new McpGateway({connect: s => spawnMcp(process.execPath, [FAKE, s.node ?? 'pappai'])});
   const events = [];
   const sessions = new Sessions({server, index, exec, gateway, limits: () => ({maxSessionSize: 1e9, maxActiveTurns: 4, ...limits}), idleMs: 60,
-    publish: ({owner}, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, log: () => {}});
+    publish: ({owner}, name, data) => events.push({owner, name, ...data}), readLease: async () => {}, models, log: () => {}});
   const create = async (fields = {}) => (await sessions.create({...(lent ? {lease: null, lent} : {lease: 'L'}), settings: {cwd: '/tmp'}, access, ...fields})).session;
   const s = await create({title: 'Mine'}), foreign = {lease: await create({lease: 'L2'}), owner: await create({owner: 'P1'})};
   // What reaches the app-server from here on.
@@ -226,6 +226,17 @@ test('/model changes this session and is seen in the other windows', async t => 
   assert.deepEqual([w.provider.requests.at(-1).model, w.provider.requests.at(-1).reasoning.effort], ['gpt-5.4-mini', 'low']);
   const again = await w.connect(), r = await w.resume(again);
   assert.deepEqual([r.model, r.reasoningEffort], ['gpt-5.4-mini', 'low']);
+});
+
+test('a window says that the account does not have the model of the session', async t => {
+  const w = await world(t, {models: async () => [{id: 'gpt-5.4', efforts: ['low'], defaultEffort: 'low', isDefault: true}]}), c = await w.connect();
+  await w.resume(c);
+  await c.ok('thread/settings/update', {threadId: w.s, model: 'gpt-5.4-mini'});
+  await w.say(c, w.s, 'x');
+  await until(() => c.heard('turn/completed').length);
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4');
+  assert.match(c.heard('warning').map(m => m.params.message).join('\n'), /"gpt-5\.4-mini".*"gpt-5\.4"/);
+  assert.equal(c.heard('thread/settings/updated').at(-1).params.threadSettings.model, 'gpt-5.4');
 });
 
 /** A list with the two models that the terminal treats in its own way. */

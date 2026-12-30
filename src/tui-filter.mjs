@@ -256,7 +256,11 @@ export async function openFilter({sessions, server, index, row: {session: first,
         return {dataBase64: (await readFile(path, {limit: MAX_REFERENCE_BYTES})).toString('base64')};
       },
 
-      'turn/start': async p => { const {turn} = await this.#send(p); return {turn: turnOf(turn)}; },
+      'turn/start': async p => {
+        const {turn, warnings = []} = await this.#send(p);
+        for (const message of warnings) this.say('warning', {threadId: p.threadId, message});
+        return {turn: turnOf(turn)};
+      },
       'turn/steer': async p => {
         mine(p.threadId);
         if (!text(p.expectedTurnId) || p.expectedTurnId === 'new') throw invalid('no active turn to steer');

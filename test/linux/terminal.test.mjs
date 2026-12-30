@@ -29,7 +29,7 @@ function terminal(t, c, app, {lend, sixel = false} = {}) {
   w.see = async (what, ms = 20_000) => { try { return await until(`${what}`, () => { const s = w.screen(); return (typeof what === 'string' ? s.includes(what) : what.test(s)) && s; }, ms); } catch (e) { throw new Error(`${e.message} (code ${w.code})\n${w.screen()}`); } };
   // The program takes a line that comes at once with its Enter for a pasted one.
   w.send = async text => { w.type(text); await sleep(250); w.type('\r'); };
-  w.ready = () => w.see(/gpt-\S+.*\//);
+  w.ready = () => w.see(/gpt-\S+.*\//i);
   const row = i => term.buffer.active.getLine(term.buffer.active.viewportY + i)?.translateToString(true) ?? '';
   /** Clicks on a text of the form, the last one with it; down: so many lines below. */
   w.click = async (text, {down = 0, right = 0} = {}) => {

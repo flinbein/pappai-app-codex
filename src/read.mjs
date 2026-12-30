@@ -55,7 +55,7 @@ export function createReads({server, index, running = () => [], usage: used = ()
     },
     get(row) {
       const {mcp = [], forkedFrom} = row.state, usage = used(row.session) ?? row.state.usage;
-      return {...summary(row), settings: row.settings, ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(usage ? {usage} : {}), size: size(row), mcp};
+      return {...summary(row), settings: row.settings, ...(row.state.usedModel ? {usedModel: row.state.usedModel} : {}), ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(usage ? {usage} : {}), size: size(row), mcp};
     },
     async history(row, page) {
       const {items, before, after} = await readHistory(server, row.session, page, running(row.session));

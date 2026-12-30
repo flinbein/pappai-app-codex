@@ -15,6 +15,7 @@ import { codexHome, fakeProvider, once, startServer } from './helpers.mjs';
 const FAKE = fileURLToPath(new URL('fake-mcp.mjs', import.meta.url));
 const ACCESS = {mcpLease: null, mcp: [], pappai: false};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async test => { while (!test()) await sleep(5); };
 
 /** Answers `hold` when the test lets it, `run CMD` with a command, everything else with `re:`. */
 async function world(t, {limits = {}, answer, failures = {}, ...options} = {}) {
@@ -307,6 +308,73 @@ test('the title and the model change without a turn', async t => {
   assert.deepEqual(w.named('sessions.changed').map(e => e.change), ['created', 'updated', 'updated']);
   await w.run(s, 'x');
   assert.equal(w.provider.requests.at(-1).reasoning.effort, 'low');
+});
+
+const offer = (id, more) => ({id, efforts: ['low', 'medium'], defaultEffort: 'medium', isDefault: false, ...more});
+test('a model that the account does not have is replaced for the turn and comes back with the account', async t => {
+  let list = [offer('gpt-5.4', {isDefault: true}), offer('gpt-5.4-mini')];
+  const w = await world(t, {models: async () => list}), asked = () => { const {model, reasoning} = w.provider.requests.at(-1); return [model, reasoning?.effort]; };
+  const s = await w.create({settings: {model: 'gone', effort: 'xhigh'}});
+  const first = await w.send(s, 'one');
+  assert.match(first.warnings[0], /"gone".*"gpt-5\.4"/);
+  await w.sessions.wait(s, first.turn);
+  assert.deepEqual(asked(), ['gpt-5.4', 'medium']);
+  assert.deepEqual([w.index.get(s).settings, w.index.get(s).state.usedModel], [{model: 'gone', effort: 'xhigh'}, 'gpt-5.4']);
+  // Told once.
+  const second = await w.send(s, 'two');
+  assert.equal(second.warnings, undefined);
+  await w.sessions.wait(s, second.turn);
+  list = [...list, offer('gone', {efforts: ['xhigh']})];
+  w.sessions.accountChanged();
+  await w.run(s, 'three');
+  assert.deepEqual([...asked(), w.index.get(s).state.usedModel], ['gone', 'xhigh', undefined]);
+});
+
+test('a session without a choice leaves the default of the last account', async t => {
+  let list = [offer('gpt-5.4', {isDefault: true})];
+  const w = await world(t, {models: async () => list}), s = await w.create();
+  await w.run(s, 'one');
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4');
+  list = [offer('gpt-5.4-mini', {isDefault: true})];
+  w.sessions.accountChanged();
+  const {turn, warnings} = await w.send(s, 'two');
+  await w.sessions.wait(s, turn);
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4-mini');
+  assert.match(warnings[0], /"gpt-5\.4".*"gpt-5\.4-mini"/);
+  const back = once(w.server, 'back');
+  process.kill(w.server.pid, 'SIGKILL');
+  await back;
+  assert.equal((await w.send(s, 'three')).warnings, undefined);
+  await until(() => w.provider.requests.length === 3);
+  assert.deepEqual([w.provider.requests.at(-1).model, w.index.get(s).settings], ['gpt-5.4-mini', {}]);
+});
+
+test('a listed model that Codex refuses is replaced from the next turn on', async t => {
+  const w = await world(t, {models: async () => [offer('gpt-5.4', {isDefault: true}), offer('gpt-5.4-mini')],
+    answer: body => body.model === 'gpt-5.4-mini' ? {status: 404, message: 'no such model', code: 'model_not_found'} : null});
+  const s = await w.create({settings: {model: 'gpt-5.4-mini'}}), failed = await w.run(s, 'x');
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /no such model.*Send the message again/s);
+  assert.deepEqual([(await w.run(s, 'y')).output, w.provider.requests.at(-1).model], ['re:y', 'gpt-5.4']);
+});
+
+test('without a list, or without a default in it, the chosen model stays', async t => {
+  for (const models of [async () => { throw new Error('offline'); }, async () => [], async () => [offer('other')]]) {
+    const w = await world(t, {models}), s = await w.create({settings: {model: 'gpt-5.4-mini'}});
+    await w.run(s, 'x');
+    assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4-mini');
+  }
+});
+
+test('a compaction and a summary work without the chosen model too', async t => {
+  const w = await world(t, {models: async () => [offer('gpt-5.4', {isDefault: true})]}), s = await w.create();
+  await w.run(s, 'x');
+  await w.sessions.set(w.index.get(s), {model: 'gpt-5.4-mini'});
+  await w.sessions.handoff(w.index.get(s));
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4');
+  const {turn} = await w.sessions.compact(w.index.get(s), {access: ACCESS});
+  await w.sessions.wait(s, turn);
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4');
 });
 
 // ---- What happens at the same moment
