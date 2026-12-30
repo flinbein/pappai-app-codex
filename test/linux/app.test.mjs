@@ -1,6 +1,6 @@
 // Runs inside the controller's test image (see run.sh): the packages as installed, in the real sandboxes.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PKGS, sleep, test, until, world } from './codex-world.ts';
 
@@ -172,4 +172,28 @@ test('an agent of the main APP cannot name the lease of somebody else', async t 
   await c.run(session, `run pappai call ${main} account.session.create '{"userLease": "${victim.lease}"}' 2>&1`);
   assert.match(w.printed(), /permission_denied/);
   assert.ok(!/session\\*":/.test(w.printed()), w.printed());
+});
+
+test('two accounts: a switch waits for a turn, and the sessions go on with the other one', async t => {
+  const w = await world(t), main = await w.main(), c = await w.caller('c', main), session = await c.create(), home = join(w.dir, 'main', '.pappai-codex', main);
+  const accounts = (method, input) => w.own(main, `codex.accounts.${method}`, input);
+  const signIn = (folder, key) => { mkdirSync(folder, {recursive: true}); writeFileSync(join(folder, 'auth.json'), JSON.stringify({auth_mode: 'apikey', OPENAI_API_KEY: key}), {mode: 0o600}); };
+  await w.own(main, '$.lifecycle.stop');
+  appendFileSync(join(home, 'codex', 'config.toml'), 'requires_openai_auth = true\n');
+  signIn(join(home, 'codex'), 'key-a'); signIn(join(home, 'logins', 'a1', 'codex'), 'key-b');
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({selected: 'main', accounts: {main: {}, a1: {state: 'ok', label: 'b@example.org'}}}));
+  await w.own(main, '$.lifecycle.start');
+  await until('the APP', async () => !(await w.owner.call(main, 'codex.accounts.list')).error);
+  await c.call('agent.session.send', {session, input: 'run sleep 3; echo QUINCE'});
+  await until('the model', () => w.provider.auth === 'Bearer key-a');
+  assert.deepEqual(await accounts('select', {account: 'b@example.org'}), {state: 'waiting', turns: 1});
+  assert.deepEqual([(await accounts('list')).switching, (await w.own(main, 'agent.status')).account.switching], [{account: 'a1', turns: 1}, {turns: 1}]);
+  assert.equal((await c.call('agent.execute', {input: 'after'})).output, 're:after');
+  assert.equal(w.provider.auth, 'Bearer key-b');
+  assert.equal(c.events('agent.session.turn.output')[0].data.status, 'completed');
+  assert.equal((await c.run(session, 'and now')).output, 're:and now');
+  assert.match(JSON.stringify(w.provider.requests.at(-1)), /QUINCE/);
+  await accounts('logout', {account: 'main'});
+  assert.deepEqual((await accounts('list')).accounts.map(a => [a.account, a.selected]), [['a1', true]]);
+  assert.ok(!existsSync(join(home, 'logins', 'main')));
 });

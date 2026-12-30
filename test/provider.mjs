@@ -10,6 +10,7 @@ export async function fakeProvider(t, answer = () => ({text: 'ok'})) {
     const body = JSON.parse(Buffer.concat(parts).toString() || '{}');
     if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }
     provider.requests.push(body);
+    provider.auth = req.headers.authorization;
     const a = await provider.answer(body, JSON.stringify(body.input.at(-1)));
     if (a.status) { res.writeHead(a.status, {'content-type': 'application/json'}).end(JSON.stringify({error: {message: a.message ?? 'refused', type: a.type ?? 'x', code: a.code}})); return; }
     const n = `${provider.requests.length}`;

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { spawnMcp } from '@flinbein/pappai-agent-kit/bridge';
+import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { SessionIndex } from '@flinbein/pappai-agent-kit/sessions';
 import { ExecBridge } from '../src/exec-bridge.mjs';
@@ -49,6 +50,44 @@ async function world(t, {limits = {}, answer, failures = {}, ...options} = {}) {
   const named = (name, session) => events.filter(e => e.name === name && (!session || e.session === session));
   return {provider, home, server, index, sessions, events, named, leases, expired, held, holding, create, send, run, files: () => existsSync(join(home, 'codex', 'sessions')) ? readdirSync(join(home, 'codex', 'sessions'), {recursive: true}).filter(f => f.endsWith('.jsonl')).length : 0};
 }
+
+test('a switch of the account lets a turn end, and what comes meanwhile runs after it in the same sessions', async t => {
+  let w;
+  const gate = new Gate({turns: () => w.sessions.turns});
+  w = await world(t, {gate});
+  const [a, b, c, d] = [await w.create(), await w.create(), await w.create(), await w.create()], abort = new AbortController();
+  const {turn} = await w.send(a, 'hold'), end = w.sessions.wait(a, turn);
+  await w.holding();
+  gate.close();
+  let restarted = false;
+  const used = gate.idle().then(() => w.server.restart(async () => { restarted = true; })).then(() => gate.open());
+  const later = [w.run(b, 'two'), w.sessions.execute({input: 'three', settings: {}, access: ACCESS})];
+  const left = [w.send(c, 'x', {signal: abort.signal}), w.send(d, 'x'), w.sessions.compact({session: c}, {access: ACCESS, signal: abort.signal})].map(p => p.then(() => 'sent', e => e.code));
+  assert.deepEqual(await w.send(a, 'joins'), {turn, started: false});
+  await sleep(100);
+  abort.abort(); await w.sessions.interrupt({session: d});
+  assert.deepEqual([await Promise.all(left), gate.count, restarted], [Array(3).fill('agent.turn_failed'), 1, false]);
+  while (w.index.get(a).turn) { w.held.shift()?.(); await sleep(5); }
+  assert.equal((await end).status, 'completed');
+  await used;
+  assert.deepEqual((await Promise.all(later)).map(r => r.output), ['re:two', 're:three']);
+  assert.equal((await w.run(a, 'four')).output, 're:four');
+  assert.match(JSON.stringify(w.provider.requests.at(-1)), /joins/);
+});
+
+test('a switch that does not wait interrupts turns and tasks', async t => {
+  let w;
+  const gate = new Gate({turns: () => w.sessions.turns});
+  w = await world(t, {gate});
+  const a = await w.create(), {turn} = await w.send(a, 'hold'), end = w.sessions.wait(a, turn), task = w.sessions.execute({input: 'hold', settings: {}, access: ACCESS}).then(() => null, e => e.code);
+  await w.holding(2);
+  assert.equal(gate.count, 2);
+  gate.close();
+  await w.sessions.interruptAll();
+  assert.deepEqual([(await end).status, await task], ['interrupted', 'agent.turn_failed']);
+  await gate.idle();
+  gate.open();
+});
 
 test('a session is made without a turn, survives a restart of Codex and runs commands in its environment', async t => {
   const w = await world(t);

@@ -73,14 +73,14 @@ export function imagegenMethods({agent, config, leaseFiles, spawn = spawnMcp}) {
       const files = call.lent ? await leaseFiles(call.lent) : null;
       try {
         const draw = generate => drawFiles(generate, {files, prompt, references, out, transparentBackground, signal});
-        const {data, ...result} = agent.mode === 'self' ? await (await agent.local()).images.reserved(draw) : await draw(remote);
+        const {data, ...result} = agent.mode === 'self' ? await (await agent.local()).images.reserved(draw, {signal}) : await draw(remote);
         if (out === undefined) await deliver(await stdout(), data);
         return result;
       } finally { files?.close(); }
     },
     'account.imagegen': async (_, {call, signal, stdin, stdout}) => {
       await agent.checkAccount({call});
-      const {data, ...size} = await (await agent.local()).images.reserved(async draw => draw({...await unpack(await stdin()), signal}));
+      const {data, ...size} = await (await agent.local()).images.reserved(async draw => draw({...await unpack(await stdin()), signal}), {signal});
       await deliver(await stdout(), data);
       return size;
     },

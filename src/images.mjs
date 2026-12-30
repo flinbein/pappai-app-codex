@@ -4,6 +4,7 @@
 // The references are images of its message: the generator reads files only in an environment, and there must be none here.
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 
 export const MAX_REFERENCES = 5, MAX_REFERENCE_BYTES = 20 * 1024 * 1024;
@@ -48,11 +49,11 @@ export function measured(data) {
 }
 
 export class Images {
-  #server; #generated; #slot; #log; #jobs = new Map();
+  #server; #generated; #slot; #gate; #log; #jobs = new Map(); #running = new Set();
 
   /** slot: takes one of the turns of the account or throws agent.busy; it returns the function that gives it back. */
-  constructor({server, home, slot, log = m => console.error(m)}) {
-    this.#server = server; this.#slot = slot; this.#log = log;
+  constructor({server, home, slot, gate = new Gate(), log = m => console.error(m)}) {
+    this.#server = server; this.#slot = slot; this.#gate = gate; this.#log = log;
     // Codex keeps a copy of every image, also of a session that it does not write down.
     this.#generated = join(home, 'codex', 'generated_images');
     // `images` held the references in 0.1.4 and before.
@@ -96,9 +97,12 @@ export class Images {
    * @param {{prompt: string, references?: {name: string, data: Buffer}[], transparentBackground?: boolean, signal?: AbortSignal}} options
    * @returns {Promise<{data: Buffer, width: number, height: number, bytes: number}>}
    */
-  generate(image) { return this.reserved(draw => draw(image)); }
-  /** Takes a turn of the account before the files are read: they stay in memory. run gets the function that draws. */
-  async reserved(run) {
+  generate(image) { return this.reserved(draw => draw(image), image); }
+  /** Takes a turn of the account before the files are read: they stay in memory. run gets the function that draws. Waits for a switch of the account. */
+  reserved(run, {signal} = {}) { return this.#gate.pass(() => this.#gate.enter(() => this.#inTurn(run)), {signal}); }
+  /** For a switch of the account that does not wait. */
+  interruptAll() { for (const stop of this.#running) stop(); }
+  async #inTurn(run) {
     const release = this.#slot();
     try { return await run(image => this.#generate(image)); } finally { release(); }
   }
@@ -115,6 +119,8 @@ export class Images {
     if (transparentBackground) job.params.transparent_background = true;
     const abort = () => job.done.reject(cancelled());
     signal?.addEventListener('abort', abort, {once: true});
+    const stopped = () => job.done.reject(new MethodError('agent.turn_failed', 'The image was interrupted by a switch of the account'));
+    this.#running.add(stopped);
     let thread = null, turn = null, timer;
     try {
       ({thread} = await this.#server.rpc('thread/start', {cwd: this.#server.emptyDir, ephemeral: true, environments: [], experimentalRawEvents: true, dynamicTools: TOOLS,
@@ -127,6 +133,7 @@ export class Images {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
+      this.#running.delete(stopped);
       if (turn) await this.#stop(thread.id, turn.id, job);
       if (thread) { this.#jobs.delete(thread.id); await this.#server.rpc('thread/unsubscribe', {threadId: thread.id}).catch(() => {}); rmSync(join(this.#generated, thread.id), {recursive: true, force: true}); }
     }
@@ -146,9 +153,9 @@ export class Images {
     clearTimeout(timer);
   }
 
-  /** Draws from files into a file, with the rights of whoever asks. See drawFiles. */
+  /** Draws from files into a file for an agent, with the rights of its lease. See drawFiles. Its turn holds a switch of the account, so this must not wait for one. */
   async drawTo(options) {
-    const {data: _, ...result} = await this.reserved(draw => drawFiles(draw, options));
+    const {data: _, ...result} = await this.#inTurn(draw => drawFiles(draw, options));
     return result;
   }
 }

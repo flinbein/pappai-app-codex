@@ -33,7 +33,7 @@ export const redact = text => String(text).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[
 
 /** Emits the notifications of the server by their method (`error` as `turn/error`: an emitter throws an `error` that nobody hears), each also as `notification` (method, params), `lost` when it went away and `back` when a new one is ready. */
 export class AppServer extends EventEmitter {
-  #child = null; #pending = new Map(); #id = 0; #stopped = false; #attempt = 0; #timer; #ready; #home; #command; #delays; #log;
+  #child = null; #pending = new Map(); #id = 0; #stopped = false; #attempt = 0; #timer; #ready; #changing = false; #home; #command; #delays; #log;
 
   constructor({home, command = codexBinary(), delays = [250, 1000, 5000], log = m => console.error(m)}) {
     super();
@@ -66,6 +66,7 @@ export class AppServer extends EventEmitter {
       this.#child = null;
       if (this.#stopped) { ready.reject(error); return; }
       if (ready.settled) { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); }
+      if (this.#changing) { this.#attempt++; this.emit('lost'); return; }
       const delay = this.#delays[Math.min(this.#attempt++, this.#delays.length - 1)];
       this.#log(`codex app-server ended (${reason}); next start in ${delay} ms`);
       this.emit('lost');
@@ -131,11 +132,24 @@ export class AppServer extends EventEmitter {
     return this.#send(method, params, timeoutMs);
   }
 
+  /** Ends the server, lets `between` work without it and starts another one, also when that fails. */
+  async restart(between) {
+    do await this.ready; while (!this.#child);
+    if (this.#stopped) throw new MethodError('agent.provider_stopped', 'The APP is stopping');
+    this.#changing = true;
+    try { await this.#end(this.#child); await between(); } finally {
+      this.#changing = false;
+      if (!this.#stopped) this.#start();
+    }
+  }
+
   async stop() {
     this.#stopped = true;
     clearTimeout(this.#timer);
-    const child = this.#child;
-    if (!child) { this.#ready.reject(new MethodError('agent.provider_stopped', 'The APP is stopping')); return; }
+    if (!this.#child) { this.#ready.reject(new MethodError('agent.provider_stopped', 'The APP is stopping')); return; }
+    await this.#end(this.#child);
+  }
+  async #end(child) {
     const closed = new Promise(r => child.once('close', r));
     child.stdin.end();
     const kill = setTimeout(() => child.kill('SIGKILL'), 3000);

@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
+import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { Images, resetsAt } from '../src/images.mjs';
 import { codexHome, fakeProvider, startServer } from './helpers.mjs';
@@ -22,10 +23,10 @@ const denied = {code: 'permission_denied'};
 const [RED, BLUE] = [[255, 0, 0], [0, 0, 255]].map(solid);
 /** The generator belongs to OpenAI and a stand-in for the model does not get it, so here it is one more tool of the client.
  * Like the real one it knows no files, because the session has no environment; it takes the last images of the session. */
-async function world(t, {answer, draw = () => url(png(1536, 1024)), slot = () => () => {}, generator = true} = {}) {
+async function world(t, {answer, draw = () => url(png(1536, 1024)), slot = () => () => {}, gate, generator = true} = {}) {
   const provider = await fakeProvider(t, (body, last) => answer?.(body, last) ?? (last.includes('call_output') ? {text: 'done'} : {exec: script(body)}));
   const home = codexHome(provider), server = await startServer(t, {provider, home});
-  const images = new Images({server, home, slot, log: () => {}});
+  const images = new Images({server, home, slot, gate, log: () => {}});
   const drawn = [], own = server.handlers.get('item/tool/call'), rpc = server.rpc.bind(server), threads = [], seen = new Map();
   server.handlers.set('item/tool/call', async p => {
     if (p.tool !== 'image_gen__imagegen') return own(p);
@@ -123,6 +124,24 @@ test('images take the turns of the account and give them back', async t => {
   const both = await Promise.allSettled([w.images.generate({prompt: 'a'}), w.images.generate({prompt: 'b'})]);
   assert.deepEqual(both.map(r => r.reason?.code ?? r.status), ['fulfilled', 'agent.busy']);
   assert.equal(free, 1);
+});
+
+test('an image of a caller waits for a switch of the account, that of an agent does not', async t => {
+  const gate = new Gate(), w = await world(t, {gate}), f = files();
+  gate.close();
+  const later = w.images.generate({prompt: 'later'}), abort = new AbortController(), left = assert.rejects(w.images.generate({prompt: 'x', signal: abort.signal}), {code: 'agent.turn_failed'});
+  await w.images.drawTo({prompt: 'now', out: '/o.png', files: f});
+  assert.ok(f.written['/o.png']);
+  abort.abort(); await left;
+  assert.equal(w.drawn.length, 1);
+  gate.open();
+  assert.equal((await later).width, 1536);
+});
+
+test('a switch that does not wait ends an image', async t => {
+  const w = await world(t, {draw: () => { w.images.interruptAll(); return new Promise(r => setTimeout(r, 300, url(png(1, 1)))); }});
+  await assert.rejects(w.images.generate({prompt: 'p'}), {code: 'agent.turn_failed', message: /switch/});
+  await w.clean();
 });
 
 test('drawTo reads and writes with the rights of the caller, and checks the target first', async t => {

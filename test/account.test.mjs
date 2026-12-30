@@ -54,6 +54,12 @@ test('an expired sign-in is a state of its own until the next one', async () => 
   assert.equal((await account.status()).state, 'ok');
 });
 
+test('a sign-in that OpenAI has taken back is expired', async () => {
+  const account = new Account(played({'account/read': new Error('Your access token could not be refreshed. Please log out and sign in again.')}));
+  assert.deepEqual(await account.status(), {state: 'expired'});
+  await assert.rejects(new Account(played({'account/read': new Error('other')})).status(), /other/);
+});
+
 test('a sign-in is remembered until its end, and the end of an earlier one does not count', async () => {
   let n = 0;
   const server = played({'account/login/start': () => ({loginId: `L${++n}`, verificationUrl: 'u', userCode: `C${n}`}), 'account/read': {account: null, requiresOpenaiAuth: true}});

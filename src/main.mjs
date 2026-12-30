@@ -20,10 +20,7 @@ const {version} = JSON.parse(readFileSync(createRequire(import.meta.url).resolve
 // The process accepts calls before it knows itself; they wait.
 const started = Promise.withResolvers();
 started.promise.catch(() => {});
-const own = {
-  'codex.login.start': () => agent.signIn(({account}) => account.start()),
-  'codex.logout': async () => { if (config.get().config.account !== 'self') throw new MethodError('not_logged_in', 'This APP is not signed in'); return (await agent.local()).account.logout(); },
-};
+const own = {};
 let agent, config, terminals;
 const names = Object.entries(manifest('', '').features).filter(([, f]) => f.type === 'method' && f.handler === 'main').map(([name]) => name);
 const runtime = createRuntime({
@@ -39,7 +36,7 @@ try {
   accessSync(home, constants.W_OK);
   config = new ConfigStore(join(home, 'config.json'), {validate: c => validateConfig(c, {imagegen: true})});
   agent = createAgent({
-    runtime, self, config, provider: {name: 'codex', title: 'Codex', version, imagegen: true}, log,
+    runtime, self, config, provider: {name: 'codex', title: 'Codex', version, imagegen: true, accounts: true}, log,
     startBackend: (publish, limits) => startBackend({runtime, home, publish, limits, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
   Object.assign(own, imagegenMethods({agent, config, leaseFiles}));

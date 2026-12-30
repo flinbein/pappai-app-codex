@@ -41,7 +41,25 @@ The last one is needed for each profile. Then open [`codex.terminal`](#in-the-te
 
 A running APP gets no network from a new permission: after you allow `{"network": true}`, restart it. Until then **Sign in** says that Codex has no network.
 
-For scripts: `codex.login.start` gives `url` and `userCode`, `agent.status` shows `"state": "ok"` at the end, and `codex.logout` signs out.
+For scripts: `codex.accounts.login` gives `url` and `userCode`, and `agent.status` shows `"state": "ok"` at the end.
+
+### Several accounts
+
+The APP can be signed in with several ChatGPT accounts and works with one of them. Its sessions, its profiles and their callers all use the one that is selected, and every session goes on with it. A session whose model the new account does not have works with the default one.
+
+On the page **Account**, **Add an account** signs in to one more while the present one goes on working. **Use** selects an account, **Sign out** leaves only that one. The methods do the same:
+
+```sh
+pappai call APP codex.accounts.list
+pappai call APP codex.accounts.login
+pappai call APP codex.accounts.select '{"account": "ID_OR_EMAIL"}'
+pappai call APP codex.accounts.logout '{"account": "ID_OR_EMAIL"}'
+```
+
+- **A switch waits for the turns that run**, then Codex restarts, which takes a few seconds. `select` answers `{"state": "waiting", "turns": 2}`, and `codex.accounts.list` shows `switching` until it is done. A message to a running turn still joins it; new turns and images wait and run with the new account.
+- **Switch now**, or `"interrupt": true`, interrupts the running turns instead. **Stay**, or selecting the present account, takes the switch back.
+- A new turn waits up to four minutes and then fails with `agent.busy`. It is dropped when its caller leaves, or with `agent.session.interrupt`.
+- The APP never switches by itself, also not when the limits of an account are used up.
 
 ### Add a profile
 

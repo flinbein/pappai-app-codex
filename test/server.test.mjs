@@ -38,6 +38,17 @@ test('a server that dies fails the open requests and comes back', async t => {
   assert.notEqual(server.pid, first);
 });
 
+test('a restart on purpose does its work while no server runs, also when that fails', async t => {
+  const server = await startServer(t, {provider: await fakeProvider(t), delays: [60_000]}), first = server.pid, news = [];
+  server.on('lost', () => news.push('lost')).on('back', () => news.push('back'));
+  await server.restart(async () => { news.push(server.pid ?? 'none'); });
+  await server.rpc('thread/list', {});
+  assert.notEqual(server.pid, first);
+  await assert.rejects(server.restart(async () => { throw new Error('disk'); }), /disk/);
+  await server.rpc('thread/list', {});
+  assert.deepEqual(news, ['lost', 'none', 'back', 'lost', 'back']);
+});
+
 test('a request without an answer ends in time, a refusal keeps its message', async t => {
   const server = await startServer(t, {provider: await fakeProvider(t)});
   process.kill(server.pid, 'SIGSTOP');

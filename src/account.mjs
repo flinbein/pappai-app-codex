@@ -28,6 +28,9 @@ export class Account {
   onChange(listener) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
   #changed(status, news = {}) { for (const l of this.#listeners) l(status, news); }
 
+  /** Another account is in its place. */
+  replaced() { this.#expired = false; }
+
   /** A turn was refused because the sign-in is not valid any more. */
   expired() {
     if (this.#expired) return;
@@ -36,7 +39,13 @@ export class Account {
   }
 
   async status() {
-    const {account, requiresOpenaiAuth} = await this.#server.rpc('account/read', {});
+    let read;
+    try { read = await this.#server.rpc('account/read', {}); } catch (e) {
+      // OpenAI has taken the sign-in back, so Codex cannot even name the account.
+      if (/log out and sign in again/i.test(e.message)) return {state: 'expired'};
+      throw e;
+    }
+    const {account, requiresOpenaiAuth} = read;
     if (!account) return {state: requiresOpenaiAuth ? 'login_required' : 'ok'};
     return {state: this.#expired ? 'expired' : 'ok', ...(account.email ? {label: account.email} : {}), ...(account.planType ? {plan: account.planType} : {})};
   }
@@ -59,7 +68,7 @@ export class Account {
   }
 
   async logout() {
-    if (!(await this.#server.rpc('account/read', {})).account) throw new MethodError('not_logged_in', 'This APP is not signed in');
+    if ((await this.status()).state === 'login_required') throw new MethodError('not_logged_in', 'This APP is not signed in');
     await this.#server.rpc('account/logout', {});
     this.#expired = false;
     this.#changed(await this.status());

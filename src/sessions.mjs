@@ -2,6 +2,7 @@
 // follows the notifications of Codex, because they may come before the answer to the request that caused them.
 import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
@@ -32,13 +33,14 @@ export class Sessions {
 
   /**
    * @param {object} options
+   * @param {Gate} [options.gate]  what begins a turn goes through it
    * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
    * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
    * @param {(lease: string, args: object, signal: AbortSignal) => Promise<object>} options.draw  makes an image for an agent, with the files of its lease
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    */
   constructor(options) {
-    this.#o = {project: NO_PROJECT, idleMs: 10 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options};
+    this.#o = {project: NO_PROJECT, idleMs: 10 * 60_000, onExpired: () => {}, gate: new Gate(), log: m => console.error(m), ...options};
     const {server} = options;
     const on = (method, handle) => server.on(method, p => { const live = this.#live.get(p.threadId); if (live) handle(live, p); });
     on('turn/started', (live, {turn}) => this.#begin(live, turn.id));
@@ -57,6 +59,8 @@ export class Sessions {
   }
 
   get loaded() { return this.#live.size; }
+  /** How many turns run in sessions. Tasks are inside of the gate. */
+  get turns() { return [...this.#live.values()].filter(l => l.turn && !l.hidden).length; }
   /** Actions that have not ended, as entries of the history. */
   running(session) { return [...this.#live.get(session)?.running.values() ?? []].filter(({item}) => item.type !== 'userMessage' && item.type !== 'agentMessage'); }
 
@@ -155,6 +159,7 @@ export class Sessions {
     this.#publish(live, 'session.turn', {turn, state: 'ended', status, ...(error !== undefined ? {error} : {})});
     this.#publish(live, 'session.turn.output', result);
     done.resolve(result);
+    this.#o.gate.changed();
     this.#rest(live);
   }
   /** At the start: turns that ran when the APP died. */
@@ -319,11 +324,11 @@ export class Sessions {
     }
   }
 
-  send(row, message) {
-    return this.#queue(row.session, async () => {
+  send(row, {signal, ...message}) {
+    return this.#o.gate.pass(() => this.#queue(row.session, async () => {
       this.#sending.set(row.session, {stop: false});
       try { return await this.#send(row, message); } finally { this.#sending.delete(row.session); }
-    });
+    }), {key: row.session, signal});
   }
   async #send({session}, {input, turn, access, clientId}) {
     const row = this.#o.index.get(session);
@@ -341,17 +346,22 @@ export class Sessions {
       // It ended in the meantime; its events go first.
       await done.promise;
     }
+    return this.#o.gate.enter(() => this.#next(row, {input, access, clientId}));
+  }
+  /** A message that starts a turn. */
+  async #next(row, {input, access, clientId}) {
+    const {session} = row;
     if (row.state.path) { let size = 0; try { size = statSync(row.state.path).size; } catch { /* no file yet */ }
       if (size >= this.#o.limits().maxSessionSize) throw new MethodError('agent.session_too_large', 'The session is too large. Start a new one from agent.session.handoff'); }
     this.#free();
-    live = await this.#load(row, access);
+    const live = await this.#load(row, access);
     const id = await this.#start(live, row.settings, input, {clientId}), told = this.#using(session, live);
     if (row.preview === null) this.#o.index.update(session, {preview: previewOf(input)});
     return {turn: id, started: true, ...(told ? {warnings: [told]} : {})};
   }
 
   async run(row, {timeoutMs, signal, ...message}) {
-    const {turn} = await this.send(row, message);
+    const {turn} = await this.send(row, {...message, signal});
     const done = this.wait(row.session, turn);
     let timer;
     const limits = [done];
@@ -361,6 +371,7 @@ export class Sessions {
   }
 
   async interrupt({session}) {
+    this.#o.gate.drop(session);
     const live = this.#live.get(session), sending = this.#sending.get(session);
     if (!live?.turn) { if (sending) sending.stop = true; return; }
     const {id} = live.turn;
@@ -372,6 +383,13 @@ export class Sessions {
         await new Promise(r => setTimeout(r, 20));
       }
     }
+  }
+
+  /** For a switch of the account that does not wait. */
+  async interruptAll() {
+    for (const task of this.#tasks) { task.failure ??= new MethodError('agent.turn_failed', 'The turn was interrupted by a switch of the account'); task.stop(); }
+    const sessions = new Set([...this.#sending.keys(), ...[...this.#live.values()].filter(l => l.turn && !l.hidden).map(l => l.session)]);
+    await Promise.all([...sessions].map(session => this.interrupt({session})));
   }
 
   /** Loads a session and keeps it loaded, for a window that shows it. Returns the function that lets it go. */
@@ -400,8 +418,8 @@ export class Sessions {
   }
 
   /** Replaces the history that the model sees by a summary, in a turn of its own. Returns the turn when it has begun. */
-  compact({session}, {access}) {
-    return this.#queue(session, async () => {
+  compact({session}, {access, signal}) {
+    return this.#o.gate.pass(() => this.#queue(session, () => this.#o.gate.enter(async () => {
       const row = this.#o.index.get(session);
       if (!row) throw new MethodError('agent.session_not_found', 'No such session');
       await this.#o.readLease(this.#leaseOf(row));
@@ -414,7 +432,7 @@ export class Sessions {
       const timer = setTimeout(() => reject(new MethodError('agent.environment_failed', 'The compaction did not begin')), BEGIN_MS);
       live.begun = resolve;
       try { await this.#o.server.rpc('thread/compact/start', {threadId: session}); return {turn: await promise}; } finally { clearTimeout(timer); live.begun = null; }
-    });
+    })), {key: session, signal});
   }
 
   async rename(row, title) {
@@ -486,6 +504,7 @@ export class Sessions {
   }
 
   delete({session}, still = () => true) {
+    this.#o.gate.drop(session);
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session), live = this.#live.get(session);
       if (!row || !still()) return;
@@ -546,7 +565,10 @@ export class Sessions {
   }
   #failTasks(lease, error) { for (const task of this.#tasks) if (task.lease === lease) { task.failure ??= error; task.stop(); } }
 
-  async execute({lease = null, access, ...options}) {
+  /** Waits for a switch of the account, which then waits for the task. */
+  #inTurn(signal, run) { return this.#o.gate.pass(() => this.#o.gate.enter(run), {signal}); }
+  execute(options) { return this.#inTurn(options.signal, () => this.#begun(options)); }
+  async #begun({lease = null, access, ...options}) {
     this.#free();
     // Without a lease there are no rights that the tools of pappai could use.
     return this.#task(lease, task => this.#execute(task, {...options, lease, access: lease ? access : {...access, pappai: false}}));
@@ -566,7 +588,8 @@ export class Sessions {
     try { return {output: JSON.parse(output)}; } catch { throw new MethodError('agent.turn_failed', 'The result does not follow the schema'); }
   }
 
-  async handoff({session}, {signal} = {}) {
+  handoff(row, {signal} = {}) { return this.#inTurn(signal, () => this.#handoff(row, signal)); }
+  async #handoff({session}, signal) {
     const row = this.#o.index.get(session);
     const live = await this.#open({owner: null, lease: null, settings: row.settings, access: {mcpLease: null, mcp: [], pappai: false}, hidden: true});
     return this.#task(null, task => this.#aside(task, live, {threadId: session, ...this.#part(row), excludeTurns: true, config: this.#config(row.settings, live, row.state.hidden)}, 'thread/fork', {input: HANDOFF, settings: row.settings, signal}));

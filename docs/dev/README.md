@@ -65,6 +65,10 @@ The program can write anything into the folder of its window, a directory withou
 
 **A sign-in lives in the process, not in the form.** `Account.signIn` keeps the address and the code, so every open form shows them and the form may be closed meanwhile. Codex reports the end of a sign-in also after it was cancelled or started again; only the last `loginId` counts. A profile starts Codex for the sign-in alone, and keeps the account of the main APP until it has succeeded.
 
+**Several accounts share one Codex.** `CODEX_HOME` holds the sign-in beside the sessions, so a switch stops the server, renames `auth.json` into `logins/ID/codex` and the other one out of there, and starts again. The files are never read here. `accounts.json` says `moving` before the first rename, and the start finishes what an APP that died has left. Somebody signs in or out of an account that is not in use with a second `app-server`, whose home is that folder. `Accounts` and `Gate` of the kit do the waiting: a new turn waits before the queue of its session, or `delete` and messages to the running turn would wait too. An image that an agent draws in its turn passes, because the switch waits for that turn. The wait ends after four minutes; that also frees an agent that starts a turn here from its own turn.
+
+**Tests sign in with a key that is not real.** With a ChatGPT sign-in Codex 0.180 asks OpenAI at `account/read`, and without a network that takes 15 seconds and fails.
+
 **The settings of the terminal program are not kept.** `/title`, `/theme` and `/statusline` write into the `config.toml` of the window, which goes with it. To keep them, the APP would have to take over a file that the sandbox of a lease has written.
 
 **Leaving in the first five seconds takes until they are over** when the lease has no network. At its start Codex asks GitHub for announcements, probably the cause; no setting turns it off.

@@ -21,7 +21,7 @@ files=; for n in "$@"; do files="$files tests/codex-$n.test.ts"; done
 shards=${SHARDS:-3} i=0 failed=0 pids=
 while [ $i -lt "$shards" ]; do
   i=$((i + 1))
-  docker run --rm --tmpfs /tmp:exec,size=1g --tmpfs /workspace/data:exec,size=1g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --cgroupns=private -e "SHARD=$i/$shards" -e TURNS pappai-test-codex \
+  docker run --rm --network none --dns-opt timeout:1 --dns-opt attempts:1 --tmpfs /tmp:exec,size=1g --tmpfs /workspace/data:exec,size=1g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --cgroupns=private -e "SHARD=$i/$shards" -e TURNS pappai-test-codex \
     node --enable-experimental-regexp-engine-on-excessive-backtracks --test --test-concurrency=1 --test-force-exit --test-timeout=60000 --test-reporter=spec ${TEST_OPTIONS:-} $files > "$ctx/$i.log" 2>&1 &
   pids="$pids $!"
 done
