@@ -16,6 +16,7 @@ import { createReads } from './read.mjs';
 import { AppServer, hide } from './server.mjs';
 import { Sessions } from './sessions.mjs';
 import { clearWindows, openTerminal } from './terminal/launch.mjs';
+import { createTransfer } from './transfer.mjs';
 
 /** Threads without a session: deleted ones that a fork still needed, and those of an APP that died while it made them. */
 async function strays(server, index) {
@@ -100,15 +101,15 @@ export async function startBackend({runtime, home, publish, limits, onStatus, pr
   const models = provider ? async () => provider.models(accounts.defaults.model) : () => listModels(server);
   // Every call tries again, so what does not start must not stay.
   try {
-    const backend = await start({server, runtime, home, publish, limits, onStatus, models, gate, accounts, now, log});
+    const backend = await start({server, runtime, home, publish, limits, onStatus, models, configured: () => config, gate, accounts, now, log});
     if (!valid) now.account.expired();
     if (!provider) return backend;
     return {...backend,
-      async reconfigure(next) { provider.configure(next); if (provider.key(accounts.selected)) await accounts.refresh(); }};
+      async reconfigure(next) { config = next; provider.configure(next); if (provider.key(accounts.selected)) await accounts.refresh(); }};
   } catch (e) { await server.stop(); throw e; }
 }
 
-async function start({server, runtime, home, publish, limits, onStatus, models, gate, accounts, now, log}) {
+async function start({server, runtime, home, publish, limits, onStatus, models, configured, gate, accounts, now, log}) {
   const {account} = now, index = new SessionIndex(join(home, 'sessions.sqlite')), exec = new ExecBridge(server, {log}), gateway = new McpGateway({log});
   const windows = new Set();
   let stopped = false;
@@ -140,6 +141,7 @@ async function start({server, runtime, home, publish, limits, onStatus, models, 
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();
   return {
+    transfer: createTransfer({provider: configured, usage: row => sessions.usage(row.session) ?? row.state.usage}),
     server, account, accounts, index, sessions, images, reads: createReads({server, index, running: s => sessions.running(s), usage: s => sessions.usage(s)}),
     status: async () => ({...await account.status(), ...(accounts.switching ? {switching: {turns: accounts.switching.turns}} : {}), version: server.version}),
     models,
