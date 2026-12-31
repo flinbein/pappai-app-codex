@@ -178,6 +178,7 @@ Without `format` nothing is moved: the answer has the formats of this session, t
 - **A package holds everything that the session has read**, also the output of commands and the contents of files. Whoever gets it, and the provider of the new agent, can read all of that.
 - The answer is `agent.busy` while a turn runs, and `agent.session_too_large` when the new session would be larger than `limits.maxSessionSize`. An import that is cut leaves nothing.
 - `codex.sessions.list` and `codex.sessions.export` do the same for every session of the APP, also those of its terminal. Allow them only to those who may use `codex.terminal`.
+- In the terminal the page [Import](#import-a-session-in-the-terminal) does all of this.
 
 ## In the terminal
 
@@ -186,6 +187,7 @@ Without `format` nothing is moved: the answer has the formats of this session, t
 | Page | What it is for |
 | --- | --- |
 | Sessions, New session | Go on with a session or start one |
+| Import | Go on with a session of another agent APP |
 | Account | Sign in or out, use the account of another APP, share this one with a profile |
 | Connections | The MCP servers of the agent and which of their tools it gets |
 | Settings | Model, effort, instructions, folder, skills, images, pappai tools |
@@ -221,6 +223,14 @@ The program runs in the sandbox of the lease, so `@` finds the files of the leas
 - `/status` shows the e-mail address and the plan of the account.
 
 A lease needs `exec` and, in a profile, `delegate` of at least 1. The terminal needs a pappai built from its `master` of 28 December 2026 or later, and for images a panel of 0.2.62 or later.
+
+### Import a session in the terminal
+
+The page **Import** brings a session of another agent APP here. Choose the APP and the session; the page then says what goes over, what stays behind, how large it is, and with which model and provider it goes on. When it goes to another provider, a warning says so. The best format is chosen, and **What goes over** can lower it to the history. When a format is refused, the form asks before it takes the next one.
+
+- The other APP is read with what you lend, so start the method with **Run with your permissions**. You need `agent.status` there and either its `NAME.sessions.**`, such as `claude.sessions.**`, for all its sessions or `agent.session.*` for your own. An APP is listed only if you may discover it.
+- The imported session has no lease of its own, as every new session of such a window. For one with a lasting lease use `agent.session.import`.
+- The old session stays. It cannot be read while a turn runs or, in Claude, while it is open in a window.
 
 ## Images
 

@@ -97,4 +97,5 @@ The program can write anything into the folder of its window, a directory withou
 - **Only the conversation leaves a file and enters one.** Codex also writes the instructions, the environment and the settings of a thread into it. With them it takes the thread as told already, and the new instructions never reach the model. The same lines hide in the `replacement_history` of a compaction.
 - The instructions of an imported session enter its history with the first turn. Until then `state.untold` makes every resume and fork bring them, also when Codex went away in that turn. A copy that ends in the imported part (`state.imported` is its last turn) begins without them again.
 - OpenAI encrypts the summary of a compaction. Such a session has no `history`, because its beginning would be missing without a word.
+- An import with the lease of a window gives it back at once (`takeBack`): the form only lists the new session, and another window must be able to open it.
 - A fork has only its own lines and the place in its source, so an export reads the chain of files.

@@ -374,3 +374,32 @@ test('a profile leaves its account and signs in at another provider', async t =>
   await x.page('Sessions'); await x.start(c.project);
   await x.send('hello'); await x.see('re:hello');
 });
+
+for (const kind of ['the main APP', 'a profile']) test(`a session of another APP is imported in the terminal of ${kind} and goes on there`, async t => {
+  const w = await world(t), a = await w.main(), b = await w.main([], 'second'), app = kind === 'a profile' ? (await w.profile('p', b)).id : b;
+  const from = await w.caller('from', a), session = await from.create({title: 'Work'});
+  await from.run(session, 'run echo pelican');
+  const c = await w.caller('c', app, {rights: [{node: a, methods: ['agent.status', 'codex.sessions.**'], discover: true}]}), x = terminal(t, c, app, {lend: ALL});
+  await x.see('no sessions yet');
+  await x.page('Import');
+  await x.see('Choose an APP'); await x.click('Choose an APP'); await x.click('main');
+  await x.click('Work');
+  const told = await x.see('Stays behind');
+  assert.match(told, /Everything goes over/); assert.match(told, /1 message|2 messages/); assert.ok(!told.includes('another provider'), told);
+  // From the card over the level to the folder, and on to the button.
+  x.type('\t\t'); await sleep(150); x.type('\x05\x15'); await sleep(100); x.type(c.project); await x.see(c.project);
+  x.type('\t\t\t'); await sleep(150); x.type('\r');
+  const list = await x.see('Imported');
+  assert.match(list, /no lease of its own/);
+  await x.choose();
+  await x.ready(); await x.see('pelican');
+  await x.send('run pwd > where.txt'); await until('the file', () => existsSync(join(c.project, 'where.txt')));
+  assert.equal(readFileSync(join(c.project, 'where.txt'), 'utf8').trim(), c.project);
+  await until('the model', () => JSON.stringify(w.provider.requests.at(-1)).includes('where.txt') && JSON.stringify(w.provider.requests.at(-1)).includes('pelican'));
+  await x.quit();
+  assert.equal((await from.call('agent.session.get', {session})).title, 'Work');
+  // Another window with another lease opens it: the import holds nothing.
+  x.type('\x03'); await x.end();
+  const y = terminal(t, c, app, {lend: ALL});
+  await y.choose('Work'); await y.ready(); await y.see('pelican');
+});
