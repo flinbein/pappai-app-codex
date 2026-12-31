@@ -5,6 +5,7 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 | File | Task |
 | --- | --- |
 | `server.mjs`, `account.mjs` | the app-server, its settings and the sign-in |
+| `provider.mjs` | another provider: keys, models, the catalogue for Codex |
 | `exec-bridge.mjs` | the working environment of a session |
 | `mcp-gateway.mjs` | the MCP connections of a session |
 | `images.mjs`, `image-server.mjs`, `imagegen.mjs` | drawing; the tool of the agents; the methods for other callers |
@@ -16,6 +17,16 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 ## Decisions
 
 **The local environment of Codex is off** (`CODEX_EXEC_SERVER_URL=none`). Otherwise a command could run in the main APP, beside `auth.json`. A session without an environment has nowhere to run commands.
+
+**Another provider is a `model_provider` of its own in Codex, always with the ID `custom`.** With the address of the built-in one changed instead, Codex tries a web socket for ten seconds at each session and compacts through a call that only OpenAI has. Codex writes the ID into every thread and refuses to go on at another one, so the ID must never change, and `agent.config.set` refuses a new address while something belongs to the old one.
+
+**The catalogue of models is written by us at every start of Codex**, from an entry of the installed Codex with the ID, window, efforts and kinds of input of each model in it. Without a catalogue Codex does not know the window and lists the models of OpenAI. 500 models cost 0.3 s at the start and 20 MB. Codex reads it only when it starts; other models in the configuration therefore go through a switch of the account in use to itself, which waits for the turns.
+
+**A key is checked with an empty request to `/responses`**, not with the list of models: that of OpenRouter answers without any key. An empty request costs nothing, is refused with 401 for a wrong key and with 400 for a good one, and with 404 where there is no Responses API.
+
+**Codex gets the key in a variable, never in an argument**, which every process beside it could read. Commands run in the sandbox of a lease and see neither. A provider may repeat the key in an error, so `server.mjs` masks the known keys in every line of Codex before it is parsed.
+
+**A key of OpenAI goes through the sign-in of Codex** in a folder of its own and is moved like a subscription. A new key of the account in use waits in that folder, and the switch to itself puts it in place.
 
 **One exec-server for each loaded session, behind an address that never changes.** Codex wants a web socket and the process speaks on stdio, so a bridge on 127.0.0.1 stands between them, closed by a token. Codex reconnects to the same address by itself, but only once after a process was lost, for example when the owner of the lease restarts: the new process does not know the old connection. So a turn that finds no connection registers the environment again; a thread whose address is dead hangs. The process starts before a turn and ends after ten idle minutes. A turn starts only after `environment/info` has answered: until then Codex may tell the model that its environment is still reconnecting.
 

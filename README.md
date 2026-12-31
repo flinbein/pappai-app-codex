@@ -1,6 +1,6 @@
 # pappai-app-codex
 
-A [pappai](https://github.com/flinbein/pappai) APP that runs [Codex](https://github.com/openai/codex) sessions with a ChatGPT subscription for people and other APPs. The agent works in the sandbox of a lease that its caller gives: it sees the files, processes and network of that lease and never the sign-in.
+A [pappai](https://github.com/flinbein/pappai) APP that runs [Codex](https://github.com/openai/codex) sessions with a ChatGPT subscription, an API key or [another provider](#another-provider) for people and other APPs. The agent works in the sandbox of a lease that its caller gives: it sees the files, processes and network of that lease and never the sign-in.
 
 ## Install
 
@@ -61,6 +61,36 @@ pappai call APP codex.accounts.logout '{"account": "ID_OR_EMAIL"}'
 - A new turn waits up to four minutes and then fails with `agent.busy`. It is dropped when its caller leaves, or with `agent.session.interrupt`.
 - The APP never switches by itself, also not when the limits of an account are used up.
 
+**An API key of OpenAI** can stand beside the subscriptions: **Add an API key**, or `codex.accounts.login` with `key`. Its turns are paid apart from a subscription.
+
+Each account may have a model and an effort of its own, for sessions that choose none: **Model…** on the page **Account**, or
+
+```sh
+pappai call APP codex.accounts.settings '{"account": "ID_OR_EMAIL", "model": "gpt-5.5", "effort": "high"}'
+```
+
+A turn takes the model of its session, else that of the account in use, else the default of Codex. `agent.session.run`, `agent.session.turn.get` and the event `agent.session.turn.output` name it in `model`.
+
+### Another provider
+
+An APP can work with any provider that offers the **Responses API** with tools, such as [DeepSeek](https://api-docs.deepseek.com) or [OpenRouter](https://openrouter.ai/docs). All its accounts and sessions belong to that provider; for OpenAI beside it, install a second APP.
+
+In `codex.terminal` of an APP without an account, choose **Use another provider** on the page **Account**, type the address and the key and choose a model. Or with methods:
+
+```sh
+pappai call APP agent.config.set '{"config": {"account": "self", "provider": {"baseUrl": "https://api.deepseek.com"}}}'
+pappai call APP codex.accounts.login '{"key": "KEY", "model": "deepseek-flash"}'
+```
+
+The address is what stands before `/responses`: `https://api.deepseek.com`, `https://openrouter.ai/api/v1`. A key in a command stays in the history of the shell; the terminal shows only dots.
+
+- **Every message, and what the agent reads and prints, goes to this provider**, and its prices apply.
+- An account is a key with a model. Several keys [change places](#several-accounts) like other accounts. A key that the provider refuses makes the account `expired`: **Replace the key**, or `codex.accounts.login` with `account` and the new `key`.
+- The key is stored in the `HOME` of the APP. No method gives it back, and the agents cannot read it.
+- The models come from the provider's own list, without those that are known to lack tools or text. When the list says too little, `provider.models` adds to it or corrects it: `[{"id": "my-model", "window": 200000, "efforts": ["low", "high"], "images": true}]`. A model whose window nobody tells gets 128K tokens.
+- The provider can be changed only while the APP has neither sessions nor accounts, else the answer is `provider_in_use`: Codex cannot go on with a session at another provider.
+- Images and the web search of Codex work only with OpenAI and are off.
+
 ### Add a profile
 
 1. Install a second APP the same way, with a `HOME` of its own and the permission `{"node": "MAIN_APP", "lease": true}`.
@@ -88,12 +118,13 @@ The pages **Connections**, **Settings** and **Limits** of `codex.terminal` chang
 | `mcp` | MCP connections for the agent: `[{"node": "MCP_APP", "tools": {"readOnly": true}}]`, see [pappai-app-mcp](https://github.com/flinbein/pappai-app-mcp). This APP needs `{"node": "MCP_APP", "methods": "mcp.use"}` for each |
 | `pappai` | Give the agent the pappai tools, with the rights of its lease. `true` by default |
 | `imagegen` | Let the agents of this APP generate images, and serve `codex.imagegen`. `true` by default. The main APP and each profile have a switch of their own |
+| `provider` | Main APP only: [another provider](#another-provider), `{"baseUrl": "https://…", "name": …, "models": …}`. OpenAI without it |
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
 | `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4), `unboundDays` (30): a session without a lease of its own is deleted after so many days without use |
 
 ### A model that the account does not have
 
-OpenAI may take a model away, and another account may have other models. A session with such a model works with the default model of the account, and with its default effort when it does not know the chosen one. The choice stays: once the account has the model again, the session goes back to it. A session without a choice moves to the default model of the account for good.
+OpenAI may take a model away, and another account may have other models. A session with such a model works with the model that is set for the account, else with the default one, and with the default effort when that model does not know the chosen one. The choice stays: once the account has the model again, the session goes back to it. A session without a choice moves to the default model of the account for good, unless the account has a model of its own: that one counts only as long as the account is in use. At another provider there is no default: when the model of the account is gone, turns fail with `model_not_found` until you choose another one.
 
 The first answer of `agent.session.send` after the change says so in `warnings`, the terminal shows it, and `agent.session.get` gives the model in `usedModel`. When Codex still lists a model and refuses it, that one turn fails, and the next one uses the default model.
 

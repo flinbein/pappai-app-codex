@@ -333,3 +333,28 @@ test('the APP that is stopped by its account says so and goes on when it is back
   await w.own(main, '$.lifecycle.start');
   await x.see('Signed in with the account of another APP', 25_000);
 });
+
+test('another provider is chosen in the form, and its models are in the program', async t => {
+  const KEY = 'abc.DEF/first-0001', w = await world(t, {keys: [KEY], models: {data: [{id: 'gpt-own', context_window: 1000000}, {id: 'gpt-other', context_window: 200000}]}});
+  const main = await w.codex('main', {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}]}), c = await w.caller('c', main), x = terminal(t, c, main, {lend: ALL});
+  await x.click('Use another provider');
+  await x.see('goes to this provider');
+  await x.click('Address', {down: 2}); x.type(w.provider.url);
+  await x.click('Type or paste'); x.type(KEY);
+  await x.click('Next');
+  await x.click('gpt-own');
+  await x.click('Save');
+  await x.see('Signed in at');
+  assert.equal((await w.own(main, 'codex.accounts.list')).accounts[0].model, 'gpt-own');
+  await x.page('Sessions');
+  await x.start(c.project);
+  await x.send('hello'); await x.see('re:hello');
+  assert.deepEqual([w.provider.auth, w.provider.requests.at(-1).model], [`Bearer ${KEY}`, 'gpt-own']);
+  await x.send('/model');
+  assert.match(await x.see(/Select Model/), /gpt-other/);
+  x.type('\x1b'); await sleep(200);
+  await x.send('/model gpt-other'); await sleep(300);
+  await x.send('second'); await x.see('re:second');
+  assert.equal(w.provider.requests.at(-1).model, 'gpt-other');
+  assert.ok(!x.raw.includes('abc.DEF'));
+});

@@ -14,7 +14,8 @@ test('MAIN, a profile and a caller: a session from its start to its end', async 
   const {turn, started} = await c.call('agent.session.send', {session, input: 'run echo hello > out.txt; pwd; pappai me'});
   assert.equal(started, true);
   const end = await until('the result', () => c.events('agent.session.turn.output')[0]);
-  assert.deepEqual(end.data, {session, turn, status: 'completed', output: 'ran'});
+  assert.match(end.data.model, /^gpt-/);
+  assert.deepEqual(end.data, {session, turn, status: 'completed', output: 'ran', model: end.data.model});
   assert.equal(readFileSync(join(c.project, 'out.txt'), 'utf8'), 'hello\n');
   assert.ok(w.printed().includes(c.project) && w.printed().includes(session) && w.printed().includes(c.lease), w.printed());
   const {items, turns} = await c.call('agent.session.history', {session});
@@ -196,4 +197,34 @@ test('two accounts: a switch waits for a turn, and the sessions go on with the o
   await accounts('logout', {account: 'main'});
   assert.deepEqual((await accounts('list')).accounts.map(a => [a.account, a.selected]), [['a1', true]]);
   assert.ok(!existsSync(join(home, 'logins', 'main')));
+});
+
+const KEYS = ['abc.DEF/first-0001', 'abc.DEF/second-0002'], MODELS = {data: [{id: 'gpt-own', context_window: 1000000, effort: {supported_levels: ['low', 'high'], default_level: 'high'}}, {id: 'gpt-other', context_window: 200000}]};
+test('another provider: a key signs in, an agent works with it and cannot find it', async t => {
+  const w = await world(t, {keys: KEYS, models: MODELS}), main = await w.keyed(KEYS[0], 'gpt-own'), c = await w.caller('c', main), session = await c.create(), home = join(w.dir, 'main');
+  // The search does not find itself, and a planted file shows that it finds anything at all.
+  const look = `echo made > out.txt; printf 'abc.%s' DEF > planted; echo "seen $({ env; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline; } 2>/dev/null | tr '\\0' '\\n' | grep -c 'abc.DE[F]')"; find . ${home} /tmp /run /etc -type f -size -9000k -exec grep -ls 'abc.DE[F]' {} + 2>/dev/null | sed 's/^/FOUND /'; echo looked`;
+  const done = await c.run(session, `run ${look}`);
+  assert.deepEqual([done.output, done.model, w.provider.auth], ['ran', 'gpt-own', `Bearer ${KEYS[0]}`]);
+  assert.equal(readFileSync(join(c.project, 'out.txt'), 'utf8'), 'made\n');
+  assert.ok(w.printed().includes('seen 0') && w.printed().includes('looked') && !w.printed().includes('abc.DEF'), w.printed());
+  assert.deepEqual(w.printed().match(/FOUND [^\\]+/g), ['FOUND ./planted']);
+  const {account} = await w.own(main, 'codex.accounts.login', {key: KEYS[1], model: 'gpt-other', label: 'two'});
+  await w.own(main, 'codex.accounts.select', {account});
+  assert.deepEqual([(await c.run(session, 'more')).model, w.provider.auth], ['gpt-other', `Bearer ${KEYS[1]}`]);
+  assert.match(JSON.stringify(w.provider.requests.at(-1)), /looked/);
+  await w.own(main, '$.lifecycle.stop'); await w.own(main, '$.lifecycle.start');
+  await until('the APP', async () => !(await w.owner.call(main, 'codex.accounts.list')).error);
+  assert.equal((await c.run(session, 'again')).output, 're:again');
+  const told = JSON.stringify([await w.own(main, 'agent.status'), await w.own(main, 'agent.config.get'), await w.own(main, 'codex.accounts.list'), await c.call('agent.session.get', {session}), c.events()]);
+  assert.ok(told.includes('…0002') && !told.includes('abc.DEF'), told);
+  assert.equal((await w.owner.call(main, 'agent.config.set', {config: {account: 'self'}})).error.code, 'provider_in_use');
+});
+
+test('a profile works with the provider of the main APP and has no images', async t => {
+  const w = await world(t, {keys: KEYS, models: MODELS}), main = await w.keyed(KEYS[0], 'gpt-own'), p = await w.profile('p', main), c = await w.caller('c', p.id);
+  assert.equal((await c.run(await c.create(), 'hello')).model, 'gpt-own');
+  const status = await w.own(p.id, 'agent.status');
+  assert.deepEqual([status.account.service, status.imagegen, (await w.own(p.id, 'agent.models')).models.map(m => m.id)], ['Stand-in', false, ['gpt-own', 'gpt-other']]);
+  assert.equal((await c.raw('codex.imagegen', {prompt: 'x', out: join(c.project, 'x.png')})).error.code, 'permission_denied');
 });

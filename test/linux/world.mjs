@@ -17,8 +17,8 @@ export const PKGS = '/workspace/pkgs';
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export async function until(what, fn, ms = 15_000) { for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 
-/** generator: the APPs draw images with a stand-in. */
-export async function world(t, {answer, generator = false} = {}) {
+/** generator: the APPs draw images with a stand-in. models, keys: of the stand-in for a provider; with keys the APPs know of it only from their configuration. */
+export async function world(t, {answer, generator = false, models, keys} = {}) {
   const w = appWorld(), dir = mkdtempSync('/workspace/data/test-');
   chmodSync(dir, 0o755);
   const key = (path, access) => ({origin: '~', key: 'workspace', path, access});
@@ -28,7 +28,7 @@ export async function world(t, {answer, generator = false} = {}) {
     if (text.startsWith('run ')) return {call: {name: 'exec_command', args: {cmd: text.slice(4), yield_time_ms: 20_000}}};
     if (text.startsWith('tool ')) return {call: {name: 'whoami', namespace: text.slice(5)}};
     return {text: `re:${text}`};
-  }));
+  }), {models, keys});
   mkdirSync('/run/pappai-admin', {recursive: true});
   const server = await listenAdminSocket('/run/pappai-admin/rpc.sock', w.ctx), apps = [];
   t.after(async () => { for (const id of apps) { try { w.ctx.apps.stop(id); } catch { /* stopped */ } } w.stopAll(); server.close(); await sleep(300); });
@@ -42,7 +42,7 @@ export async function world(t, {answer, generator = false} = {}) {
     apps.push(id);
     const folder = join(dir, name, '.pappai-codex', id, 'codex');
     mkdirSync(folder, {recursive: true});
-    writeFileSync(join(folder, 'config.toml'), providerConfig(provider));
+    if (!keys) writeFileSync(join(folder, 'config.toml'), providerConfig(provider));
     const setup = await new Promise(resolve => execFile('pappai', ['setup', id, '--', 'node', `${PKGS}/node_modules/@flinbein/pappai-app-codex/bin/setup.mjs`], (e, out, err) => resolve({code: e ? e.code : 0, err})));
     assert.equal(setup.code, 0, setup.err);
     await own(id, '$.lifecycle.start');
@@ -52,6 +52,12 @@ export async function world(t, {answer, generator = false} = {}) {
   const main = async (permissions = []) => {
     const id = await codex('main', {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}, ...permissions]});
     await own(id, 'agent.config.set', {config: {account: 'self'}});
+    return id;
+  };
+  /** A main APP that works with the stand-in as another provider and is signed in with a key. */
+  const keyed = async (key, model) => {
+    const id = await codex('main', {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}], config: {provider: {baseUrl: provider.url, name: 'Stand-in'}}});
+    await own(id, 'codex.accounts.login', {key, model});
     return id;
   };
   /** A profile of the main APP. */
@@ -76,5 +82,5 @@ export async function world(t, {answer, generator = false} = {}) {
   };
   /** What the last command of the agent printed. */
   const printed = () => JSON.stringify(provider.requests.at(-1).input.at(-1));
-  return {...w, dir, provider, own, must, codex, main, profile, caller, printed};
+  return {...w, dir, provider, own, must, codex, main, keyed, profile, caller, printed};
 }
