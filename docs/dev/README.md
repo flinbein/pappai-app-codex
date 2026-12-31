@@ -24,7 +24,9 @@ The main APP has one persistent process, `src/main.mjs`, with one `codex app-ser
 
 **A key is checked with an empty request to `/responses`**, not with the list of models: that of OpenRouter answers without any key. An empty request costs nothing, is refused with 401 for a wrong key and with 400 for a good one, and with 404 where there is no Responses API.
 
-**Codex gets the key in a variable, never in an argument**, which every process beside it could read. Commands run in the sandbox of a lease and see neither. A provider may repeat the key in an error, so `server.mjs` masks the known keys in every line of Codex before it is parsed.
+**Codex gets the key in a variable, never in an argument**, which every process beside it could read. Commands run in the sandbox of a lease and see neither. A provider may repeat the key in an error, so `server.mjs` masks the known keys in every line of Codex before it is parsed, also as JSON may write them (`\/`, `\u002f`). A key is known only once a provider has accepted it: otherwise a word pasted by mistake would vanish from all answers.
+
+**The file of a key also names the address it was checked at**, and so does the list of models. With another address in the configuration neither counts, so a key cannot go to a provider that it is not for. In the kit a change of the provider and a new key take turns.
 
 **A key of OpenAI goes through the sign-in of Codex** in a folder of its own and is moved like a subscription. A new key of the account in use waits in that folder, and the switch to itself puts it in place.
 

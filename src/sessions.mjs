@@ -110,7 +110,10 @@ export class Sessions {
     const models = await this.#offered(), listed = id => models.find(m => m.id === id), refused = id => Date.now() - (this.#refused.get(id) ?? -Infinity) < REFUSED_MS;
     const using = m => ({settings: {...settings, model: m.id, ...this.#effort(m, settings.effort, preset.effort)}, given: !settings.model && m.id === preset.model});
     if (settings.model || !preset.model) {
-      if (!models || (model && listed(model) && !refused(model))) return {settings, given: false};
+      if (!models || (model && listed(model) && !refused(model))) {
+        const {efforts = [], defaultEffort} = (models && settings.model && listed(model)) || {};
+        return {settings: settings.effort && defaultEffort && !efforts.includes(settings.effort) ? {...settings, effort: defaultEffort} : settings, given: false};
+      }
     } else if (!models) return {settings: {...settings, model, ...(settings.effort ?? preset.effort ? {effort: settings.effort ?? preset.effort} : {})}, given: true};
     const own = preset.model && listed(preset.model), other = models.find(m => m.isDefault);
     if (own && !refused(own.id)) return using(own);

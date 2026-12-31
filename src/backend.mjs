@@ -1,5 +1,5 @@
 // The account that this APP holds: Codex, its sign-in and the sessions.
-import { existsSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Accounts, Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
@@ -39,7 +39,7 @@ function signIns(home) {
     const had = existsSync(used) && !existsSync(of(from));
     if (had) renameSync(used, of(from));
     try { renameSync(of(to), used); } catch (e) { if (had) renameSync(of(from), used); throw e; }
-  }, has: id => existsSync(of(id))};
+  }, has: id => existsSync(of(id)), drop: id => rmSync(of(id), {force: true})};
 }
 
 /** The backend of createAgent. onStatus: the sign-in began or ended; signedIn: it has just succeeded. provider: that of the configuration, for another one than OpenAI. */
@@ -70,8 +70,8 @@ export async function startBackend({runtime, home, publish, limits, onStatus, pr
     },
   } : {
     async addKey(id, key) {
-      hide(key);
       const warnings = await checkKey({baseUrl: openai, key});
+      hide(key);
       try { await other(id); await others.get(id).rpc('account/login/start', {type: 'apiKey', apiKey: key}); } finally { await free(id); }
       return {warnings};
     },
@@ -81,7 +81,8 @@ export async function startBackend({runtime, home, publish, limits, onStatus, pr
   const accounts = new Accounts({file: join(home, 'accounts.json'), root: files.root, gate, log, free, signIn: other, move: provider ? () => {} : files.move,
     status: async id => id === accounts.selected ? now.account.status() : null,
     async logout(id) {
-      if (id === accounts.selected) { if ((await now.account.status()).state !== 'login_required') await now.account.logout(); return; }
+      // A new key may still wait there for the running turns.
+      if (id === accounts.selected) { files.drop(id); if ((await now.account.status()).state !== 'login_required') await now.account.logout(); return; }
       // It goes from here in any case, also when OpenAI does not answer.
       try { await (await other(id)).logout(); } catch (e) { log(`an account was not signed out at OpenAI: ${e.code ?? e.message}`); } finally { await free(id); }
     },

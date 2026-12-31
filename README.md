@@ -88,7 +88,7 @@ The address is what stands before `/responses`: `https://api.deepseek.com`, `htt
 - An account is a key with a model. Several keys [change places](#several-accounts) like other accounts. A key that the provider refuses makes the account `expired`: **Replace the key**, or `codex.accounts.login` with `account` and the new `key`.
 - The key is stored in the `HOME` of the APP. No method gives it back, and the agents cannot read it.
 - The models come from the provider's own list, without those that are known to lack tools or text. When the list says too little, `provider.models` adds to it or corrects it: `[{"id": "my-model", "window": 200000, "efforts": ["low", "high"], "images": true}]`. A model whose window nobody tells gets 128K tokens.
-- The provider can be changed only while the APP has neither sessions nor accounts, else the answer is `provider_in_use`: Codex cannot go on with a session at another provider.
+- The provider can be changed only while the APP has neither sessions nor accounts, else the answer is `provider_in_use`: Codex cannot go on with a session at another provider. Then **Back to OpenAI** on the page **Account** also takes it away.
 - Images and the web search of Codex work only with OpenAI and are off.
 
 ### Add a profile

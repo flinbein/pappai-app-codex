@@ -28,10 +28,15 @@ export function codexBinary() {
   return file;
 }
 
-const secrets = new Set();
+const secrets = new Map();
+/** One character as it stands in a text, or as JSON may write it, also in a JSON inside of a string. */
+const written = c => {
+  const code = c.charCodeAt(0).toString(16).padStart(4, '0').replace(/[a-f]/g, x => `[${x}${x.toUpperCase()}]`), plain = c.replace(/[^\w]/g, '\\$&');
+  return `(?:${c === '\\' ? '\\\\+' : /["/]/.test(c) ? `\\\\*${plain}` : plain}|\\\\+u${code})`;
+};
 /** A key that redact() cannot know by its form. A very short one would tear ordinary words. */
-export const hide = secret => { if (secret.length >= 8) secrets.add(secret); };
-const mask = text => { for (const s of secrets) text = text.replaceAll(s, '***'); return text; };
+export const hide = secret => { if (secret.length >= 8 && !secrets.has(secret)) secrets.set(secret, new RegExp([...secret].map(written).join(''), 'g')); };
+const mask = text => { for (const s of secrets.values()) text = text.replace(s, '***'); return text; };
 /** Tokens in the text of an error, whatever wrote it. */
 export const redact = text => mask(String(text)).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
 
@@ -141,8 +146,10 @@ export class AppServer extends EventEmitter {
 
   /** Ends the server, lets `between` work without it and starts another one, also when that fails. */
   async restart(between) {
-    do await this.ready; while (!this.#child);
-    if (this.#stopped) throw new MethodError('agent.provider_stopped', 'The APP is stopping');
+    const stopping = () => { if (this.#stopped) throw new MethodError('agent.provider_stopped', 'The APP is stopping'); };
+    // A server that has stopped was ready once, and there will be no other child.
+    do { stopping(); await this.ready; } while (!this.#child);
+    stopping();
     this.#changing = true;
     try { await this.#end(this.#child); await between(); } finally {
       this.#changing = false;

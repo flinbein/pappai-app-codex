@@ -91,8 +91,9 @@ export async function keyModels({provider, key: given}) {
   const key = String(given).trim();
   // A key that is no header would be told as a server that is away.
   if (!/^[\x21-\x7e]+$/.test(key)) throw new MethodError('invalid_key', 'A key is one word without spaces', {path: '/key'});
-  hide(key);
   await checkKey({...provider, key});
+  // Not earlier: whoever pastes something else, such as the name of a model, would not see that word again.
+  hide(key);
   return described(mergeModels(await readModels({...provider, key}), provider.models));
 }
 
@@ -107,7 +108,7 @@ export class Provider {
    */
   constructor(options) {
     this.#o = options;
-    try { this.#found = JSON.parse(readFileSync(this.#list, 'utf8')); } catch { /* none yet */ }
+    try { const {baseUrl, models} = JSON.parse(readFileSync(this.#list, 'utf8')); if (baseUrl === options.config.baseUrl) this.#found = models; } catch { /* none yet */ }
     this.#models = mergeModels(this.#found, options.config.models);
   }
   /** Other models or another name; Codex learns them at its next start. */
@@ -117,21 +118,22 @@ export class Provider {
   #file(id) { return join(this.#o.root, id, 'key'); }
 
   key(id) {
-    let key;
-    try { key = readFileSync(this.#file(id), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    let key, baseUrl;
+    // It must never go to another provider than the one it was checked at.
+    try { [key, baseUrl] = readFileSync(this.#file(id), 'utf8').split('\n'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
     hide(key);
-    return key;
+    return baseUrl === this.#o.config.baseUrl ? key : null;
   }
   remove(id) { rmSync(this.#file(id), {force: true}); }
 
   /** Checks a key and keeps it. It is in use after prepare(), use() and a new start of Codex. */
   async add(id, key, {model}) {
-    hide(key);
     const {config, root} = this.#o, warnings = await checkKey({...config, key});
+    hide(key);
     const found = await readModels({...config, key}).catch(e => { if (e.code === 'invalid_key') throw e; return null; });
     this.#check(found ? mergeModels(found, config.models) : this.#models, model);
     mkdirSync(join(root, id), {recursive: true, mode: 0o700});
-    write(this.#file(id), key);
+    write(this.#file(id), `${key}\n${config.baseUrl}\n`);
     return {warnings};
   }
   /** An account needs a model of its own: the provider has no default one, and may have hundreds. */
@@ -148,7 +150,7 @@ export class Provider {
     let valid = true;
     if (key) try {
       const found = await readModels({...config, key});
-      if (found) { this.#found = found; write(this.#list, JSON.stringify(found)); }
+      if (found) { this.#found = found; write(this.#list, JSON.stringify({baseUrl: config.baseUrl, models: found})); }
     } catch (e) { valid = e.code !== 'invalid_key'; log(`the models of the provider were not read: ${e.message}`); }
     this.#models = mergeModels(this.#found, config.models);
     const empty = join(home, 'empty');

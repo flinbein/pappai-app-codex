@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startBackend } from '../src/backend.mjs';
 import { keyModels } from '../src/provider.mjs';
+import { hide, redact } from '../src/server.mjs';
 import { codexHome, signIn, withSignIn } from './helpers.mjs';
 import { fakeProvider } from './provider.mjs';
 
@@ -156,4 +157,54 @@ test('other models in the configuration reach Codex after the running turns', as
   assert.notEqual(b.server.pid, pid);
   await ask(b, {model: 'late'});
   assert.equal(provider.requests.at(-1).model, 'late');
+});
+
+const later = async (what, f) => { for (let i = 0; i < 200; i++) { if (await f()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error(`timeout: ${what}`); };
+
+test('a backend that has stopped does not wait for its Codex', async t => {
+  const {b} = await world(t);
+  await b.stop();
+  await assert.rejects(b.server.restart(() => assert.fail('it ran')), {code: 'agent.provider_stopped'});
+});
+
+test('neither a key nor the models of one provider are used at another', async t => {
+  const w = await world(t);
+  await w.b.accounts.loginWithKey({key: A, model: 'm'});
+  await w.b.stop();
+  const other = await world(t, {home: w.home, models: 404, keys: null, configured: [{id: 'own'}]});
+  assert.equal((await other.b.status()).state, 'login_required');
+  await assert.rejects(ask(other.b));
+  assert.ok(!String(other.provider.auth).includes('abc.DEF'));
+  assert.deepEqual((await other.b.models()).map(m => m.id), ['own']);
+  await assert.rejects(other.b.accounts.loginWithKey({key: B, model: 'm'}), {code: 'model_not_found'});
+});
+
+test('signing out takes the new key of OpenAI that waited along', async t => {
+  const held = Promise.withResolvers(), provider = await fakeProvider(t, async () => { await held.promise; return {text: 'ok'}; }, {keys: ['key-a', A]}), home = codexHome(provider);
+  withSignIn(home); signIn(join(home, 'codex'), 'key-a');
+  const {b} = await world(t, {home, stub: provider, provider: undefined, openai: provider.url});
+  const turn = ask(b).catch(() => {});
+  await later('the turn', () => provider.requests.length);
+  assert.equal((await b.accounts.loginWithKey({account: 'main', key: A})).state, 'waiting');
+  await b.accounts.logout({account: 'main'});
+  held.resolve(); await turn;
+  assert.ok(!existsSync(join(home, 'logins', 'main', 'codex', 'auth.json')));
+});
+
+test('a key is masked however JSON writes it, and only once it is accepted', async t => {
+  const key = 'abc/d"e+f/ghi-0001', forms = [key, JSON.stringify(key).slice(1, -1), JSON.stringify(JSON.stringify(key)).slice(3, -3), 'abc\\/d\\"e+f\\/ghi-0001', 'abc\\\\\\/d\\\\\\"e\\\\u002Bf\\\\\\/ghi-0001', 'abc\\u002fd\\u0022e\\u002bf\\u002Fghi-0001'];
+  hide(key);
+  for (const f of forms) assert.equal(redact(`Bad key ${f}.`), 'Bad key ***.', f);
+  const w = await world(t, {answer: () => ({text: 'I am model-n-of-many'})});
+  await assert.rejects(keyModels({provider: {baseUrl: w.provider.url}, key: 'model-n-of-many'}), {code: 'invalid_key'});
+  await assert.rejects(w.b.accounts.loginWithKey({key: 'model-n-of-many', model: 'm'}), {code: 'invalid_key'});
+  await w.b.accounts.loginWithKey({key: A, model: 'm'});
+  assert.equal((await ask(w.b)).output, 'I am model-n-of-many');
+});
+
+test('an effort that the model does not know gives way to its default', async t => {
+  const {b, provider} = await world(t);
+  await b.accounts.loginWithKey({key: A, model: 'm'});
+  await ask(b, {model: 'm', effort: 'max'});
+  assert.equal(provider.requests.at(-1).reasoning.effort, 'high');
 });
