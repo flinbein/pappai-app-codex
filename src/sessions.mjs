@@ -17,7 +17,7 @@ const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'fai
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 /** A message is a text, or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
 const itemsOf = input => typeof input === 'string' ? [{type: 'text', text: input}] : input;
-const previewOf = input => [...itemsOf(input).map(i => i.text ?? '').join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
+const previewOf = input => [...itemsOf(input).map(i => (i.text ?? '').slice(0, 20 * PREVIEW)).join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
 const isFinal = item => item.type === 'agentMessage' && (item.phase == null || item.phase === 'final_answer');
 
 /** @typedef {{mcpLease: string | null, mcp: {node: string, tools?: object}[], pappai: boolean, imagegen?: boolean}} Access  what the APP that is called adds to a session */
@@ -169,16 +169,17 @@ export class Sessions {
   }
   #cut(live) {
     if (!live.hidden) this.#o.index.cut(live.session);
-    this.#finish(live, {turn: live.turn.id, status: 'failed', error: RESTARTED});
+    this.#finish(live, {turn: live.turn.id, status: 'failed', error: RESTARTED}, undefined, true);
   }
-  #finish(live, result, info) {
+  /** cut: Codex went away in the turn, perhaps before it wrote the instructions down. */
+  #finish(live, result, info, cut = false) {
     const {done, model} = live.turn;
     live.turn = null; live.last = result; live.info = info;
     live.running.clear();
     live.env?.busy(false);
     if (!live.hidden) {
       const row = this.#o.index.get(live.session);
-      const {untold: _, ...state} = row?.state ?? {};
+      const {untold, ...told} = row?.state ?? {}, state = cut && untold ? {...told, untold} : told;
       if (row) this.#o.index.update(live.session, {turn: null, updatedAt: Date.now(), state: {...state, lastTurn: result.turn, ...(live.usage ? {usage: live.usage} : {}),
         ...(model ? {models: Object.fromEntries([...Object.entries(row.state.models ?? {}), [result.turn, model]].slice(-MODELS_KEPT))} : {})}});
     }
@@ -325,7 +326,7 @@ export class Sessions {
   /** Puts a file with the conversation in the place of the thread that was made for it. Codex reads it when the thread is resumed. */
   async #filled(made, head, lines) {
     const session = newId(), path = pathFor(made, session), found = {preview: null};
-    try { await pipeline(Readable.from(fileFrom(made, session, head, lines, found)), createWriteStream(path, {mode: 0o600})); } catch (e) { await rm(path, {force: true}); throw e; }
+    try { await pipeline(Readable.from(fileFrom(made, session, head, lines, found, this.#o.limits().maxSessionSize)), createWriteStream(path, {mode: 0o600})); } catch (e) { await rm(path, {force: true}); throw e; }
     return {session, path, ...found};
   }
   async #create({owner = null, lessor = null, lease: own, lent, title = null, settings, access, strict = false}, fill = null) {
@@ -356,7 +357,7 @@ export class Sessions {
         void this.sweep().catch(() => {});
       }
       const {path = thread.path, preview = null, lastTurn} = filled ?? {};
-      this.#o.index.add({session, owner, lessor, lease: own ?? null, mcpLease: access.mcpLease, title, preview: preview === null ? null : previewOf(preview), settings, state: {path, ...(lastTurn ? {lastTurn, untold: true} : {}), env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
+      this.#o.index.add({session, owner, lessor, lease: own ?? null, mcpLease: access.mcpLease, title, preview: preview === null ? null : previewOf(preview), settings, state: {path, ...(lastTurn ? {lastTurn, imported: lastTurn, untold: true} : {}), env: live.env.selection.environmentId, names: live.link.names, mcp, hidden, access}});
       if (!own) this.#lent.set(session, lent);
       this.#adopt(live, session);
       await this.#confirm(session, lease);
@@ -503,11 +504,13 @@ export class Sessions {
     this.#o.publish(row, 'sessions.changed', {session: row.session, change: 'updated'});
   }
 
-  async #has(session, turn) {
+  /** The turns from the last to this one, or null when it is not there. */
+  async #since(session, turn) {
+    const ids = [];
     for (let cursor = null; ; ) {
       const page = await this.#o.server.rpc('thread/turns/list', {threadId: session, limit: 100, itemsView: 'notLoaded', ...(cursor ? {cursor} : {})});
-      if (page.data.some(t => t.id === turn)) return true;
-      if (!(cursor = page.nextCursor)) return false;
+      for (const {id} of page.data) { ids.push(id); if (id === turn) return ids; }
+      if (!(cursor = page.nextCursor)) return null;
     }
   }
   /** The part of a session that a copy may take: up to a turn, or everything before the running one. */
@@ -517,23 +520,25 @@ export class Sessions {
     const row = this.#o.index.get(session), lease = this.#leaseOf(row);
     await this.#o.readLease(lease);
     if (turn === row.turn && turn) throw new MethodError('agent.busy', 'This turn is running');
-    if (turn && !await this.#has(session, turn)) throw new MethodError('agent.turn_not_found', 'No such turn in this session');
+    const since = turn ? await this.#since(session, turn) : null, {imported} = row.state;
+    if (turn && !since) throw new MethodError('agent.turn_not_found', 'No such turn in this session');
     const merged = sessionSettings(row.settings, settings);
     const live = await this.#open({owner: row.owner, lessor: row.lessor, lease, settings: merged, access, names: row.state.names});
-    const lastTurn = turn ?? row.state.lastTurn;
+    // The instructions came after what was imported.
+    const lastTurn = turn ?? row.state.lastTurn, early = !!imported && !!since?.includes(imported), told = knows(row) && !early;
     let fork = null;
     try {
       const mcp = await live.link.probe();
       const {thread, model} = await this.#o.server.rpc('thread/fork', {threadId: session, ...this.#part(row, turn), excludeTurns: true, cwd: this.#o.server.emptyDir, ...(merged.model ? {model: merged.model} : {}), config: this.#config(merged, live, row.state.hidden),
         // Codex writes the instructions down with the first turn; without one there is nothing to copy.
-        ...(lastTurn && knows(row) ? {} : {developerInstructions: this.#instructions(merged, access)})});
+        ...(told ? {} : {developerInstructions: this.#instructions(merged, access)})});
       fork = thread.id;
       live.own = model;
       await this.#o.server.rpc('thread/name/set', {threadId: fork, name: title || row.title || '-'});
       // The instructions of a fork are those of its source; new ones follow the history.
-      if (settings.instructions && lastTurn && knows(row)) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
+      if (settings.instructions && told) await this.#o.server.rpc('thread/inject_items', {threadId: fork, items: [{type: 'message', role: 'developer', content: [{type: 'input_text', text: settings.instructions}]}]});
       this.#o.index.add({session: fork, owner: row.owner, lessor: row.lessor, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: row.preview, settings: merged,
-        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, access, forkedFrom: session, ...(lastTurn ? {lastTurn} : {}), ...(row.state.untold ? {untold: true} : {})}});
+        state: {path: thread.path, env: live.env.selection.environmentId, names: live.link.names, mcp, hidden: row.state.hidden, access, forkedFrom: session, ...(lastTurn ? {lastTurn} : {}), ...(imported ? {imported: early ? turn : imported} : {}), ...(row.state.untold || early ? {untold: true} : {})}});
       if (!row.lease) this.#lent.set(fork, lease);
       this.#adopt(live, fork);
       await this.#confirm(fork, lease);

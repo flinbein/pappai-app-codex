@@ -144,3 +144,32 @@ test('an empty session is exported and imported', async t => {
   assert.equal((await w.run(session, 'first')).output, 're:first');
   assert.ok(JSON.stringify(w.provider.requests.at(-1)).includes('RULE'));
 });
+
+test('a tool search has its question and what it found', async () => {
+  const path = place({id: ID(1), rows: turn('t1', item({type: 'tool_search_call', call_id: 'a', arguments: {query: 'q'}}), item({type: 'tool_search_output', call_id: 'a', status: 'completed', tools: [{name: 'found'}]}))});
+  assert.deepEqual((await read(path, 'history')).at(-1), {type: 'tool', name: 'tool_search', input: '{"query":"q"}', output: '[{"name":"found"}]'});
+});
+
+test('an import is limited by what it writes, and its preview by its length', async t => {
+  const w = await world(t, {limits: {maxSessionSize: 200_000}}), what = {lease: 'L', settings: {}, access: ACCESS, head: {format: 'history'}};
+  await assert.rejects(w.sessions.import({...what, lines: from(Array(1000).fill({type: 'user', text: 'x'}))}), code('agent.session_too_large'));
+  await sleep(50);
+  assert.deepEqual(kept(w), []);
+  const {session} = await w.sessions.import({...what, lines: from([{type: 'user', text: 'long '.repeat(15_000)}])});
+  assert.equal(w.index.get(session).preview.length, 200);
+});
+
+test('the instructions reach the model also after a first turn that Codex did not live through, and in a copy of an earlier part', async t => {
+  const w = await world(t), {session} = await w.sessions.import({lease: 'L', settings: {instructions: 'NEW RULE'}, access: ACCESS, head: {format: 'history'}, lines: from([{type: 'turn', time: 1000}, {type: 'user', text: 'one'}, {type: 'assistant', text: 'two'}, {type: 'turn', time: 2000}, {type: 'user', text: 'three'}, {type: 'assistant', text: 'four'}])});
+  const earlier = (await createReads({server: w.server, index: w.index}).history(w.index.get(session), {from: 'start'})).items[0].turn;
+  const {turn: cut} = await w.send(session, 'x');
+  process.kill(w.server.pid, 'SIGKILL');
+  assert.equal((await w.sessions.wait(session, cut)).status, 'failed');
+  const rules = async (id, rule = 'NEW RULE') => { assert.equal((await w.run(id, 'go')).status, 'completed'); return JSON.stringify(w.provider.requests.at(-1)).split(rule).length - 1; };
+  assert.equal(await rules(session), 1);
+  assert.equal(await rules(session), 1);
+  const copy = (await w.sessions.fork(w.index.get(session), {turn: earlier, access: ACCESS})).session;
+  assert.equal(await rules(copy), 1);
+  const other = (await w.sessions.fork(w.index.get(session), {turn: earlier, access: ACCESS, settings: {instructions: 'OTHER RULE'}})).session;
+  assert.equal(await rules(other, 'OTHER RULE'), 1);
+});

@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, readdirSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { HISTORY, asHistory } from '@flinbein/pappai-agent-kit/transfer';
+import { HISTORY, asHistory, fileLines } from '@flinbein/pappai-agent-kit/transfer';
 
 export const NO_RESULT = '[no result]';
 const PICTURE = '[image]', NEWLINE = 10;
@@ -66,7 +66,7 @@ async function filesOf(path) {
 }
 async function* rows(files) { for (const {path, size, until} of files) for await (const row of linesOf(path, size)) { if (row.ordinal >= until) break; yield row; } }
 
-/** The turns that somebody took back in the terminal. */
+/** The turns that somebody took back. Codex 0.180 does it with thread/revert, which goes on in another file: the terminal may offer it only when state.path follows. */
 async function takenBack(files) {
   const turns = [], gone = new Set();
   for await (const {type, payload} of rows(files)) {
@@ -80,8 +80,9 @@ async function takenBack(files) {
 async function* full(files) { for await (const row of rows(files)) { const line = kept(row); if (line) yield {line}; } }
 
 const nameOf = p => p.type === 'local_shell_call' ? 'shell' : p.namespace ? `${p.namespace}.${p.name}` : p.name ?? p.type.replace(/_call$/, '');
-const inputOf = p => p.arguments ?? p.input ?? JSON.stringify(p.action ?? {});
-const outputOf = p => textOf(p.output?.content ?? p.output) || (typeof p.output === 'object' && !Array.isArray(p.output) ? JSON.stringify(p.output) : '');
+const asText = v => typeof v === 'string' ? v : JSON.stringify(v);
+const inputOf = p => asText(p.arguments ?? p.input ?? p.action ?? {});
+const outputOf = p => p.tools ? asText(p.tools) : textOf(p.output?.content ?? p.output) || (typeof p.output === 'object' && !Array.isArray(p.output) ? JSON.stringify(p.output) : '');
 
 /** seen(kind): what the session holds, for describe(). */
 async function* history(files, seen = () => {}) {
@@ -200,12 +201,12 @@ export async function* fromHistory(lines, {session}) {
 /**
  * The lines of a file for a new session, as text.
  * @param {{session: string, path: string}} made a thread of this APP without turns: Codex begins the file as it wants it
- * @param {{format: string}} head @param {{preview: string | null, lastTurn?: string}} found gets what the index has to know
+ * @param {{format: string}} head @param {{preview: string | null, lastTurn?: string}} found gets what the index has to know @param {number} limit of the file in bytes
  */
-export async function* fileFrom(made, session, head, lines, found) {
+export async function* fileFrom(made, session, head, lines, found, limit = Infinity) {
   const {size} = await stat(made.path), {value: meta} = await linesOf(made.path, size).next();
   const {ordinal: _, ...first} = meta, own = {...first, payload: {...first.payload, id: session, session_id: session}};
-  for await (const row of numbered((head.format === HISTORY ? fromHistory : fromFull)(lines, {session}), own, found)) yield JSON.stringify(row) + '\n';
+  yield* fileLines(numbered((head.format === HISTORY ? fromHistory : fromFull)(lines, {session}), own, found), limit);
 }
 export const pathFor = (made, session) => join(dirname(made.path), basename(made.path).replace(made.session, session));
 
