@@ -86,6 +86,16 @@ function write(file, text) {
 
 const described = (models, preset) => models.map(({id, name, efforts, defaultEffort, guessed}) => ({id, name, description: guessed ? `Its window is not known: ${WINDOW / 1000}K tokens are assumed.` : '', efforts, ...(defaultEffort ? {defaultEffort} : {}), isDefault: id === preset}));
 
+/** What an account with this key could choose from, as listModels(). */
+export async function keyModels({provider, key: given}) {
+  const key = String(given).trim();
+  // A key that is no header would be told as a server that is away.
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new MethodError('invalid_key', 'A key is one word without spaces', {path: '/key'});
+  hide(key);
+  await checkKey({...provider, key});
+  return described(mergeModels(await readModels({...provider, key}), provider.models));
+}
+
 /** The provider of an APP: the keys of its accounts, its models, and what a Codex needs at its start. */
 export class Provider {
   #o; #found = null; #models = []; #used = null;
@@ -129,13 +139,6 @@ export class Provider {
     const ids = models.map(m => m.id);
     if (!model) throw new MethodError('model_required', ids.length ? 'Choose the model of this account' : 'Choose the model of this account. The provider does not list its models: describe it in `provider.models` of the configuration first', {path: '/model', models: ids.slice(0, 50), total: ids.length});
     if (!ids.includes(model)) throw new MethodError('model_not_found', `The provider does not list the model ${model}${ids.length ? '' : ': describe it in `provider.models` of the configuration first'}`, {path: '/model'});
-  }
-  /** What an account with this key could choose from. */
-  async look(given) {
-    const key = String(given).trim(), {config} = this.#o;
-    hide(key);
-    await checkKey({...config, key});
-    return described(mergeModels(await readModels({...config, key}), config.models));
   }
   async check({model}) { this.#check(this.#models, model); }
 

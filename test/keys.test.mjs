@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startBackend } from '../src/backend.mjs';
+import { keyModels } from '../src/provider.mjs';
 import { codexHome, signIn, withSignIn } from './helpers.mjs';
 import { fakeProvider } from './provider.mjs';
 
@@ -140,10 +141,9 @@ test('the model of the key in use is taken, also after a switch', async t => {
 });
 
 test('the models for a key can be seen before it is kept', async t => {
-  const {b} = await world(t, {configured: [{id: 'own'}]});
-  assert.deepEqual((await b.keyModels(` ${A}\n`)).map(m => m.id), ['m', 'n', 'own']);
-  await assert.rejects(b.keyModels('wrong-key-0000'), {code: 'invalid_key'});
-  assert.equal((await b.status()).state, 'login_required');
+  const {url} = await fakeProvider(t, undefined, {models: MODELS, keys: [A]}), look = key => keyModels({provider: {baseUrl: url, models: [{id: 'own'}]}, key});
+  assert.deepEqual((await look(` ${A}\n`)).map(m => m.id), ['m', 'n', 'own']);
+  for (const key of ['wrong-key-0000', 'two words', '']) await assert.rejects(look(key), {code: 'invalid_key'});
 });
 
 test('other models in the configuration reach Codex after the running turns', async t => {

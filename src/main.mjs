@@ -11,6 +11,7 @@ import { serveTerminals } from '@flinbein/pappai-agent-kit/terminal';
 import { startBackend } from './backend.mjs';
 import { imagegenMethods } from './imagegen.mjs';
 import { manifest } from './manifest.mjs';
+import { keyModels } from './provider.mjs';
 import { redact } from './server.mjs';
 
 const log = message => console.error(redact(message));
@@ -36,7 +37,7 @@ try {
   accessSync(home, constants.W_OK);
   config = new ConfigStore(join(home, 'config.json'), {validate: c => validateConfig(c, {imagegen: true, provider: true})});
   agent = createAgent({
-    runtime, self, config, provider: {name: 'codex', title: 'Codex', version, imagegen: true, accounts: true}, log,
+    runtime, self, config, provider: {name: 'codex', title: 'Codex', version, imagegen: true, accounts: true, keys: true}, log, keyModels,
     startBackend: (publish, limits, {provider}) => startBackend({runtime, home, publish, limits, provider, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
   Object.assign(own, imagegenMethods({agent, config, leaseFiles}));
