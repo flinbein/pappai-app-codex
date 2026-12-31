@@ -6,9 +6,16 @@ import { readHistory } from './history.mjs';
 export const RESTARTED = 'the app restarted';
 
 /** The message inside an error of the provider, which is often JSON in a string. */
+/** What the provider answered, where Codex tells it. */
+export const httpStatus = error => Object.values(typeof error?.codexErrorInfo === 'object' && error.codexErrorInfo || {}).find(v => v?.httpStatusCode)?.httpStatusCode ?? Number(/^unexpected status (\d{3})\b/.exec(error?.message)?.[1] ?? 0);
 export function errorText(error) {
-  const text = error?.message ?? 'Unknown error';
-  try { return JSON.parse(text).error.message ?? text; } catch { return text; }
+  let text = error?.message ?? 'Unknown error';
+  try { text = JSON.parse(text).error.message ?? text; } catch { /* a plain text */ }
+  const status = httpStatus(error);
+  if (status === 402) return `The balance at the provider is used up. ${text}`;
+  // Codex asks for nothing else there.
+  if (status === 404) return `The provider has no such model, or no Responses API at this address. ${text}`;
+  return text;
 }
 
 export function createReads({server, index, running = () => [], usage: used = () => null}) {

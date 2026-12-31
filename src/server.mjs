@@ -31,8 +31,9 @@ export function codexBinary() {
 const secrets = new Set();
 /** A key that redact() cannot know by its form. A very short one would tear ordinary words. */
 export const hide = secret => { if (secret.length >= 8) secrets.add(secret); };
+const mask = text => { for (const s of secrets) text = text.replaceAll(s, '***'); return text; };
 /** Tokens in the text of an error, whatever wrote it. */
-export const redact = text => [...secrets].reduce((t, s) => t.replaceAll(s, '***'), String(text)).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
+export const redact = text => mask(String(text)).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
 
 /** Emits the notifications of the server by their method (`error` as `turn/error`: an emitter throws an `error` that nobody hears), each also as `notification` (method, params), `lost` when it went away and `back` when a new one is ready. */
 export class AppServer extends EventEmitter {
@@ -96,7 +97,8 @@ export class AppServer extends EventEmitter {
   /** One line of the server. */
   receive(line) {
     let m;
-    try { m = JSON.parse(line); } catch { return; }
+    // A provider may repeat the key in its errors, and those go into windows and the history.
+    try { m = JSON.parse(mask(line)); } catch { return; }
     if (m.method !== undefined && m.id !== undefined) { void this.#asked(m); return; }
     if (m.method !== undefined) { this.emit(m.method === 'error' ? 'turn/error' : m.method, m.params); this.emit('notification', m.method, m.params); return; }
     const p = this.#pending.get(m.id);

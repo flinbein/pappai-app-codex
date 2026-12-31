@@ -1,8 +1,10 @@
 // Another provider with the Responses API: its models, the check of a key and what Codex has to know of it.
 import { execFile } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
-import { codexBinary } from './server.mjs';
+import { codexBinary, hide } from './server.mjs';
 
 /** Every session is bound to this ID for good: Codex goes on with a thread only at the provider that began it. */
 const ID = 'custom';
@@ -70,9 +72,83 @@ export const catalogOf = (models, base) => ({models: models.map((m, priority) =>
   // What only OpenAI has.
   tool_mode: null, use_responses_lite: false, supports_search_tool: false, prefer_websockets: false, service_tiers: [], additional_speed_tiers: [], default_service_tier: null, upgrade: null, availability_nux: null}))});
 
-/** catalog: the path of its file */
+/** catalog: the path of its file, when there are models */
 export function providerFlags({baseUrl, name, catalog}) {
   // A string of JSON is one of TOML too, once it has no DEL.
   const text = value => JSON.stringify(value).replaceAll('\x7f', ''), at = `model_providers.${ID}`;
-  return [`model_provider="${ID}"`, `${at}.name=${text(name)}`, `${at}.base_url=${text(baseUrl)}`, `${at}.wire_api="responses"`, `${at}.env_key="${KEY}"`, `${at}.supports_websockets=false`, `model_catalog_json=${text(catalog)}`, 'web_search="disabled"'];
+  return [`model_provider="${ID}"`, `${at}.name=${text(name)}`, `${at}.base_url=${text(baseUrl)}`, `${at}.wire_api="responses"`, `${at}.env_key="${KEY}"`, `${at}.supports_websockets=false`, ...(catalog ? [`model_catalog_json=${text(catalog)}`] : []), 'web_search="disabled"'];
+}
+
+function write(file, text) {
+  writeFileSync(`${file}.new`, text, {mode: 0o600});
+  renameSync(`${file}.new`, file);
+}
+
+/** The provider of an APP: the keys of its accounts, its models, and what a Codex needs at its start. */
+export class Provider {
+  #o; #found = null; #models = []; #used = null;
+
+  /**
+   * @param {{baseUrl: string, name: string, models?: object[]}} options.config
+   * @param {string} options.home  for the list of models and the catalogue
+   * @param {string} options.root  the folder with a folder for each account
+   */
+  constructor(options) {
+    this.#o = options;
+    try { this.#found = JSON.parse(readFileSync(this.#list, 'utf8')); } catch { /* none yet */ }
+    this.#models = mergeModels(this.#found, options.config.models);
+  }
+  get #list() { return join(this.#o.home, 'models.json'); }
+  get #catalog() { return join(this.#o.home, 'catalog.json'); }
+  #file(id) { return join(this.#o.root, id, 'key'); }
+
+  key(id) {
+    let key;
+    try { key = readFileSync(this.#file(id), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    hide(key);
+    return key;
+  }
+  remove(id) { rmSync(this.#file(id), {force: true}); }
+
+  /** Checks a key and keeps it. It is in use after prepare(), use() and a new start of Codex. */
+  async add(id, key, {model}) {
+    hide(key);
+    const {config, root} = this.#o, warnings = await checkKey({...config, key});
+    const found = await readModels({...config, key}).catch(e => { if (e.code === 'invalid_key') throw e; return null; });
+    this.#check(found ? mergeModels(found, config.models) : this.#models, model);
+    mkdirSync(join(root, id), {recursive: true, mode: 0o700});
+    write(this.#file(id), key);
+    return {warnings};
+  }
+  /** An account needs a model of its own: the provider has no default one, and may have hundreds. */
+  #check(models, model) {
+    const ids = models.map(m => m.id);
+    if (!model) throw new MethodError('model_required', ids.length ? 'Choose the model of this account' : 'Choose the model of this account. The provider does not list its models: describe it in `provider.models` of the configuration first', {path: '/model', models: ids.slice(0, 50), total: ids.length});
+    if (!ids.includes(model)) throw new MethodError('model_not_found', `The provider does not list the model ${model}${ids.length ? '' : ': describe it in `provider.models` of the configuration first'}`, {path: '/model'});
+  }
+  async check({model}) { this.#check(this.#models, model); }
+
+  /** Reads the models with the key of this account and writes them down for Codex. Answers whether the provider still takes the key. */
+  async prepare(id) {
+    const {config, home, log} = this.#o, key = this.key(id);
+    let valid = true;
+    if (key) try {
+      const found = await readModels({...config, key});
+      if (found) { this.#found = found; write(this.#list, JSON.stringify(found)); }
+    } catch (e) { valid = e.code !== 'invalid_key'; log(`the models of the provider were not read: ${e.message}`); }
+    this.#models = mergeModels(this.#found, config.models);
+    const empty = join(home, 'empty');
+    mkdirSync(empty, {recursive: true, mode: 0o700});
+    if (this.#models.length) write(this.#catalog, JSON.stringify(catalogOf(this.#models, await codexBase(empty))));
+    return valid;
+  }
+  use(id) { this.#used = id; }
+  launch() {
+    const key = this.#used && this.key(this.#used);
+    return {flags: providerFlags({...this.#o.config, ...(this.#models.length ? {catalog: this.#catalog} : {})}), env: key ? {[KEY]: key} : {}};
+  }
+  /** As listModels(). preset: the model of the account in use */
+  models(preset) {
+    return this.#models.map(({id, name, efforts, defaultEffort, guessed}) => ({id, name, description: guessed ? `Its window is not known: ${WINDOW / 1000}K tokens are assumed.` : '', efforts, ...(defaultEffort ? {defaultEffort} : {}), isDefault: id === preset}));
+  }
 }

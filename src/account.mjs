@@ -7,6 +7,36 @@ const CODE_MS = 15 * 60_000;
 // A sandbox without a network has at most the loopback.
 const hasNetwork = () => Object.values(networkInterfaces()).flat().some(a => !a.internal);
 
+/** The account in use of a provider with keys. Codex would be content without one. */
+export class KeyAccount {
+  #key; #remove; #expired = false; #listeners = new Set();
+  /** There is nothing to wait for. */
+  signIn = null;
+
+  /** key: that of the account in use, or null; remove: takes it away, also out of Codex */
+  constructor({key, remove}) { this.#key = key; this.#remove = remove; }
+  onChange(listener) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
+  #changed(status) { for (const l of this.#listeners) l(status, {}); }
+  replaced() { this.#expired = false; }
+  expired() {
+    if (this.#expired) return;
+    this.#expired = true;
+    void this.status().then(s => this.#changed(s));
+  }
+  async status() {
+    if (!this.#key()) return {state: 'login_required'};
+    return this.#expired ? {state: 'expired', hint: 'The provider does not accept the key any more. Replace it on the page Account'} : {state: 'ok'};
+  }
+  async cancel() {}
+  async logout() {
+    if (!this.#key()) throw new MethodError('not_logged_in', 'This APP is not signed in');
+    await this.#remove();
+    this.#expired = false;
+    this.#changed(await this.status());
+    return {};
+  }
+}
+
 export class Account {
   #server; #now; #online; #networkAllowed; #listeners = new Set(); #expired = false; #login = null;
   /** {url, userCode, expiresAt} while a sign-in waits for the browser, {error} after one that failed, else null. */
