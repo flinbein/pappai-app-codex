@@ -591,6 +591,14 @@ test('an unbound session is in one window at a time', async t => {
   await assert.rejects(w.sessions.lend('none', 'B'), {code: 'agent.session_not_found'});
 });
 
+test('a session that is imported with what a window lends is held by no window', async t => {
+  const w = await world(t), {session} = await w.sessions.import({lent: 'A', settings: {}, access: ACCESS, head: {format: 'history'}, lines: (async function* () { yield {type: 'user', text: 'x'}; })()});
+  assert.deepEqual([w.index.get(session).lease, w.sessions.loaded], [null, 0]);
+  await assert.rejects(w.send(session, 'x'), {code: 'lease_required'});
+  await w.sessions.lend(session, 'B');
+  assert.equal((await w.run(session, 'y')).status, 'completed');
+});
+
 test('taking the lease back ends the turn and its processes', async t => {
   const w = await world(t), s = await w.create({lease: null, lent: 'A'});
   const detach = await w.sessions.attach({session: s}, ACCESS), {turn} = await w.send(s, 'run sleep 988; echo never');

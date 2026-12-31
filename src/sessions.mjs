@@ -322,7 +322,12 @@ export class Sessions {
   /** lent: a session without a lease of its own, already open in the window that lends this one. */
   create(what) { return this.#create(what); }
   /** As create(), with the conversation of a package. */
-  import({head, lines, signal: _, ...what}) { return this.#create(what, made => this.#filled(made, head, lines)); }
+  async import({head, lines, signal: _, ...what}) {
+    const made = await this.#create(what, thread => this.#filled(thread, head, lines));
+    // No window has it open yet.
+    if (what.lent) await this.takeBack(made.session);
+    return made;
+  }
   /** Puts a file with the conversation in the place of the thread that was made for it. Codex reads it when the thread is resumed. */
   async #filled(made, head, lines) {
     const session = newId(), path = pathFor(made, session), found = {preview: null};
