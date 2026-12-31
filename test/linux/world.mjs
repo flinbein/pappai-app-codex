@@ -1,10 +1,11 @@
 // The APP with the account, its profiles and their callers in a real controller.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeTest from 'node:test';
-import { listenAdminSocket } from '../src/admin-socket.ts';
+import { listenAdminSocket, serveConnections } from '../src/admin-socket.ts';
 import { appWorld } from './apps-helpers.ts';
 // @ts-ignore: comes with the package
 import { fakeProvider, providerConfig } from '/workspace/pkgs/tests/provider.mjs';
@@ -49,8 +50,8 @@ export async function world(t, {answer, generator = false, models, keys} = {}) {
     if (config) await own(id, 'agent.config.set', {config});
     return id;
   };
-  const main = async (permissions = []) => {
-    const id = await codex('main', {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}, ...permissions]});
+  const main = async (permissions = [], name = 'main') => {
+    const id = await codex(name, {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}, ...permissions]});
     await own(id, 'agent.config.set', {config: {account: 'self'}});
     return id;
   };
@@ -78,7 +79,17 @@ export async function world(t, {answer, generator = false, models, keys} = {}) {
     const call = async (method, input = {}) => must(await c.call(app, method, input));
     const events = event => c.out.filter(m => m.method === '$.event' && (!event || m.params.name === event)).map(m => m.params);
     const create = async (input = {}) => (await call('agent.session.create', {lease: leaseId, settings: {cwd: project}, ...input})).session;
-    return {id, conn: c, project, lease: leaseId, call, create, events, raw: (method, input = {}) => c.call(app, method, input), run: (session, input) => call('agent.session.run', {session, input})};
+    /** A call with the program, for the streams: {child, end: Promise<{code, out, err}>}. */
+    const cli = async (method, input, ...streams) => {
+      const path = join('/run/pappai-admin', `${id}.sock`), socket = createServer();
+      serveConnections(socket, w.ctx, {nodeId: id, owner: false});
+      await new Promise(r => socket.listen(path, r));
+      const child = spawn('pappai', ['--socket', path, 'call', app, method, JSON.stringify(input), ...streams.map(s => `--${s}`)]), out = [], err = [];
+      child.stdout.on('data', d => out.push(d)); child.stderr.on('data', d => err.push(d)); child.stdin.on('error', () => {});
+      if (!streams.includes('stdin')) child.stdin.end();
+      return {child, end: new Promise(r => child.on('close', code => { socket.close(); r({code, out: String(Buffer.concat(out)), err: String(Buffer.concat(err))}); }))};
+    };
+    return {id, conn: c, project, lease: leaseId, cli, call, create, events, raw: (method, input = {}) => c.call(app, method, input), run: (session, input) => call('agent.session.run', {session, input})};
   };
   /** What the last command of the agent printed. */
   const printed = () => JSON.stringify(provider.requests.at(-1).input.at(-1));

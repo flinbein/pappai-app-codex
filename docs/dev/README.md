@@ -89,3 +89,12 @@ The program can write anything into the folder of its window, a directory withou
 **Tests cannot reach the real generator.** It belongs to OpenAI and a stand-in for the model does not get it, so the tests add a tool of the same name (`test/fake-generator.mjs`). Check a new version of Codex with a real subscription.
 
 **The version of Codex is fixed** in `package.json`: much of the above depends on the experimental interface of the app-server. Run all tests before changing it.
+
+**An import writes a session file, it does not inject items.** `thread/inject_items` gives them to the model but shows people nothing, so the APP starts a thread, takes the first line of its file, writes a new file under another ID beside it, resumes that one and deletes the first. A fork of the written file would work too, but Codex keeps the source of a fork for as long as the fork lives.
+
+- Every line needs an `ordinal`, from 0 without gaps. Without them Codex loses the history and says nothing.
+- The model gets the `response_item`s and people the `item_completed`s of the same turn, so a history writes both. A `call_id` must be unique in the session: DeepSeek refuses a repeated one.
+- **Only the conversation leaves a file and enters one.** Codex also writes the instructions, the environment and the settings of a thread into it. With them it takes the thread as told already, and the new instructions never reach the model. The same lines hide in the `replacement_history` of a compaction.
+- The instructions of an imported session enter its history with the first turn. Until then `state.untold` makes every resume and fork bring them.
+- OpenAI encrypts the summary of a compaction. Such a session has no `history`, because its beginning would be missing without a word.
+- A fork has only its own lines and the place in its source, so an export reads the chain of files.

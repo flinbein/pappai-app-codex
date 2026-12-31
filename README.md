@@ -88,7 +88,7 @@ The address is what stands before `/responses`: `https://api.deepseek.com`, `htt
 - An account is a key with a model. Several keys [change places](#several-accounts) like other accounts. A key that the provider refuses makes the account `expired`: **Replace the key**, or `codex.accounts.login` with `account` and the new `key`.
 - The key is stored in the `HOME` of the APP. No method gives it back, and the agents cannot read it.
 - The models come from the provider's own list, without those that are known to lack tools or text. When the list says too little, `provider.models` adds to it or corrects it: `[{"id": "my-model", "window": 200000, "efforts": ["low", "high"], "images": true}]`. A model whose window nobody tells gets 128K tokens.
-- The provider can be changed only while the APP has neither sessions nor accounts, else the answer is `provider_in_use`: Codex cannot go on with a session at another provider. Then **Back to OpenAI** on the page **Account** also takes it away.
+- The provider can be changed only while the APP has neither sessions nor accounts, else the answer is `provider_in_use`: Codex cannot go on with a session at another provider. To keep one, [move it](#move-a-session-to-another-app) to an APP with that provider. Then **Back to OpenAI** on the page **Account** also takes it away.
 - Images and the web search of Codex work only with OpenAI and are off.
 
 ### Add a profile
@@ -156,6 +156,29 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 `pappai help APP --doc` describes every method.
 
+### Move a session to another APP
+
+A session can go to another APP that runs agents, such as [pappai-app-claude](https://github.com/flinbein/pappai-app-claude), or to one with another account:
+
+```sh
+pappai call APP agent.session.export '{"session": "SESSION_ID"}'
+pappai call APP agent.session.export '{"session": "SESSION_ID", "format": "FORMAT"}' --stdout |
+  pappai call OTHER_APP agent.session.import '{"lease": "LEASE_ID", "settings": {"cwd": "/workspace/project"}}' --stdin
+```
+
+Without `format` nothing is moved: the answer has the formats of this session, the best first, with their size and what each one loses. `agent.status` of the other APP says in `transfer.takes` what it can read.
+
+| Format | Between | What the new session does not get |
+| --- | --- | --- |
+| `codex/openai` | Codex APPs with the same provider; another one has its address there, such as `codex/api.deepseek.com` | The instructions |
+| `history` | All agents | The instructions, the reasoning and the images. After a compaction it begins with the summary |
+
+- The new session has the lease, settings, instructions and MCP connections of its new place, and no access to the old folder. Give it a lease that opens the same files if it has to go on with them.
+- The old session stays. Delete it when the new one works.
+- **A package holds everything that the session has read**, also the output of commands and the contents of files. Whoever gets it, and the provider of the new agent, can read all of that.
+- The answer is `agent.busy` while a turn runs. An import that is cut leaves nothing; its size is limited by `limits.maxSessionSize`.
+- `codex.sessions.list` and `codex.sessions.export` do the same for every session of the APP, also those of its terminal. Allow them only to those who may use `codex.terminal`.
+
 ## In the terminal
 
 `codex.terminal` is the central place of the APP:
@@ -217,7 +240,7 @@ An image uses the limits of the subscription and counts as a running turn: with 
 ## Who gets which rights
 
 - **`agent.session.*` works only with your own sessions**: those on a lease that you gave. The events of a session also reach only you and your leases. A session of somebody else looks like a missing one.
-- **Whoever may call `codex.terminal` reads, continues and deletes every session of the APP, each with the lease of that session, and changes its settings and account.** That includes signing out and sharing the account with another APP. Allow it to people you trust with all of it, and give others a profile of their own.
+- **Whoever may call `codex.terminal` reads, continues, exports and deletes every session of the APP, each with the lease of that session, and changes its settings and account.** That includes signing out and sharing the account with another APP. Allow it to people you trust with all of it, and give others a profile of their own.
 - A scheduler such as Cron that calls for you is not you and cannot write into your sessions. Let it send an event to an APP that owns the session, such as a router.
 - **Whoever may call a profile uses its MCP connections.** The lease of the caller does not limit them.
 - **Whoever may call `agent.status`, also of a profile, sees the e-mail address and the plan of the account.**
