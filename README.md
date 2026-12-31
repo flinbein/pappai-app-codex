@@ -75,7 +75,7 @@ A turn takes the model of its session, else that of the account in use, else the
 
 An APP can work with any provider that offers the **Responses API** with tools, such as [DeepSeek](https://api-docs.deepseek.com) or [OpenRouter](https://openrouter.ai/docs). All its accounts and sessions belong to that provider; for OpenAI beside it, install a second APP.
 
-In `codex.terminal` of an APP without an account, choose **Use another provider** on the page **Account**, type the address and the key and choose a model. Or with methods:
+In `codex.terminal` of an APP without an account (press **Sign out** or, in a profile, **Disconnect** first), choose **Use another provider** on the page **Account**, type the address and the key and choose a model. Or with methods:
 
 ```sh
 pappai call APP agent.config.set '{"config": {"account": "self", "provider": {"baseUrl": "https://api.deepseek.com"}}}'
@@ -97,7 +97,7 @@ The address is what stands before `/responses`: `https://api.deepseek.com`, `htt
 2. In `codex.terminal` of the main APP, open **Account**, choose **Share with an APP…** and the profile. The button is there only while the main APP is signed in itself.
 3. In `codex.terminal` of the profile, open **Account**, choose **Show the accounts** and the main APP.
 
-The main APP shares the account with a lease of its own. **Stop** on the same page closes it, which deletes all sessions of that profile. A profile that signs in itself stops using the main APP.
+The main APP shares the account with a lease of its own. **Stop** on the same page closes it, which deletes all sessions of that profile. **Disconnect** on the page **Account** of a profile leaves the account of the main APP. The profile can then sign in itself, also at [another provider](#another-provider), or use an account that is shared with it. Its earlier sessions stay with the main APP and are back when the profile uses that account again.
 
 Without a terminal, create the lease as the owner of the main APP and give its ID to the profile; the answer lists `warnings` about missing permissions:
 

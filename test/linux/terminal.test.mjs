@@ -358,3 +358,19 @@ test('another provider is chosen in the form, and its models are in the program'
   assert.equal(w.provider.requests.at(-1).model, 'gpt-other');
   assert.ok(!x.raw.includes('abc.DEF'));
 });
+
+test('a profile leaves its account and signs in at another provider', async t => {
+  const KEY = 'abc.DEF/first-0001', w = await world(t, {keys: [KEY], models: {data: [{id: 'gpt-own', context_window: 1000000}]}}), main = await w.keyed(KEY, 'gpt-own');
+  const p = await w.profile('p', main, {permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}]}), c = await w.caller('c', p.id), x = terminal(t, c, p.id, {lend: ALL});
+  await x.see('no sessions yet'); await x.page('Account');
+  await x.see('with the account of another APP');
+  await x.click('Disconnect'); await x.see('Stop using the account'); await x.click('Disconnect');
+  await x.click('Use another provider');
+  await x.click('Address', {down: 2}); x.type(w.provider.url);
+  await x.click('Type or paste'); x.type(KEY);
+  await x.click('Next'); await x.click('gpt-own'); await x.click('Save'); await x.see('Signed in at');
+  const {account} = await w.own(p.id, 'agent.status');
+  assert.deepEqual([account.mode, account.state], ['self', 'ok']);
+  await x.page('Sessions'); await x.start(c.project);
+  await x.send('hello'); await x.see('re:hello');
+});
