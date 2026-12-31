@@ -84,6 +84,8 @@ function write(file, text) {
   renameSync(`${file}.new`, file);
 }
 
+const described = (models, preset) => models.map(({id, name, efforts, defaultEffort, guessed}) => ({id, name, description: guessed ? `Its window is not known: ${WINDOW / 1000}K tokens are assumed.` : '', efforts, ...(defaultEffort ? {defaultEffort} : {}), isDefault: id === preset}));
+
 /** The provider of an APP: the keys of its accounts, its models, and what a Codex needs at its start. */
 export class Provider {
   #o; #found = null; #models = []; #used = null;
@@ -98,6 +100,8 @@ export class Provider {
     try { this.#found = JSON.parse(readFileSync(this.#list, 'utf8')); } catch { /* none yet */ }
     this.#models = mergeModels(this.#found, options.config.models);
   }
+  /** Other models or another name; Codex learns them at its next start. */
+  configure(config) { this.#o = {...this.#o, config}; this.#models = mergeModels(this.#found, config.models); }
   get #list() { return join(this.#o.home, 'models.json'); }
   get #catalog() { return join(this.#o.home, 'catalog.json'); }
   #file(id) { return join(this.#o.root, id, 'key'); }
@@ -126,6 +130,13 @@ export class Provider {
     if (!model) throw new MethodError('model_required', ids.length ? 'Choose the model of this account' : 'Choose the model of this account. The provider does not list its models: describe it in `provider.models` of the configuration first', {path: '/model', models: ids.slice(0, 50), total: ids.length});
     if (!ids.includes(model)) throw new MethodError('model_not_found', `The provider does not list the model ${model}${ids.length ? '' : ': describe it in `provider.models` of the configuration first'}`, {path: '/model'});
   }
+  /** What an account with this key could choose from. */
+  async look(given) {
+    const key = String(given).trim(), {config} = this.#o;
+    hide(key);
+    await checkKey({...config, key});
+    return described(mergeModels(await readModels({...config, key}), config.models));
+  }
   async check({model}) { this.#check(this.#models, model); }
 
   /** Reads the models with the key of this account and writes them down for Codex. Answers whether the provider still takes the key. */
@@ -149,6 +160,6 @@ export class Provider {
   }
   /** As listModels(). preset: the model of the account in use */
   models(preset) {
-    return this.#models.map(({id, name, efforts, defaultEffort, guessed}) => ({id, name, description: guessed ? `Its window is not known: ${WINDOW / 1000}K tokens are assumed.` : '', efforts, ...(defaultEffort ? {defaultEffort} : {}), isDefault: id === preset}));
+    return described(this.#models, preset);
   }
 }

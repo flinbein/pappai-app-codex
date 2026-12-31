@@ -9,7 +9,7 @@ const IMAGE = png(1536, 1024, 300_000);
 const SIZE = {width: 1536, height: 1024, bytes: IMAGE.length};
 
 /** A main APP and a profile whose `pappai call` reaches the method of the main APP. */
-function world({busy = false, mainDraws = true, profileDraws = true, generate, tree = {}} = {}) {
+function world({busy = false, mainDraws = true, profileDraws = true, generate, tree = {}, provider} = {}) {
   const w = {drawn: [], closed: 0, children: [], tree};
   const files = async lease => {
     const allow = path => { if (lease !== 'LENT' || !path.startsWith('/w/')) throw new MethodError('permission_denied', `The lease does not give access to ${path}`); };
@@ -19,8 +19,8 @@ function world({busy = false, mainDraws = true, profileDraws = true, generate, t
     if (busy) throw new MethodError('agent.busy', 'Too many turns');
     return run(async o => { w.drawn.push(o); return generate ? generate(o) : {data: IMAGE, ...SIZE}; });
   }};
-  const config = imagegen => ({get: () => ({config: {imagegen}})});
-  const main = imagegenMethods({config: config(mainDraws), leaseFiles: files, agent: {mode: 'self', local: async () => ({images}),
+  const config = (imagegen, own) => ({get: () => ({config: {imagegen, ...(own ? {provider: own} : {})}})});
+  const main = imagegenMethods({config: config(mainDraws, provider), leaseFiles: files, agent: {mode: 'self', local: async () => ({images}),
     checkAccount: async ({call}) => { if (call.lease !== 'P1') throw new MethodError('permission_denied', 'no'); }}});
   const spawn = (command, args) => () => {
     w.children.push([command, ...args]);
@@ -82,6 +82,12 @@ test('each APP has a switch of its own', async () => {
   w = world({mainDraws: false});
   await assert.rejects(w.call(w.main, {prompt: 'p', out: '/w/o.png'}), {code: 'imagegen_disabled'});
   await w.call(w.profile, {prompt: 'p', out: '/w/o.png'});
+});
+
+test('another provider has no images, for a profile neither', async () => {
+  const w = world({provider: {baseUrl: 'https://x.example', name: 'x.example'}});
+  for (const who of ['main', 'profile']) await assert.rejects(w.call(w[who], {prompt: 'p', out: '/w/o.png'}), {code: 'imagegen_disabled', message: /x\.example/}, who);
+  assert.deepEqual(w.drawn, []);
 });
 
 test('the errors of the main APP reach the caller of a profile', async () => {

@@ -40,7 +40,7 @@ async function unpack(stream) {
 /**
  * @param {object} options
  * @param {object} options.agent of createAgent; its backend has `images`
- * @param {{get(): {config: {imagegen: boolean}}}} options.config
+ * @param {{get(): {config: {imagegen: boolean, provider?: {name: string}}}}} options.config
  * @param {(lease: string) => Promise<object>} options.leaseFiles
  */
 export function imagegenMethods({agent, config, leaseFiles, spawn = spawnMcp}) {
@@ -64,9 +64,15 @@ export function imagegenMethods({agent, config, leaseFiles, spawn = spawnMcp}) {
     } finally { signal?.removeEventListener('abort', stop); }
   }
 
+  const possible = () => {
+    const {provider} = config.get().config;
+    if (provider) throw new MethodError('imagegen_disabled', `Codex generates images only with OpenAI, and this APP works with ${provider.name}`);
+  };
+
   return {
     'codex.imagegen': async ({prompt, references = [], out, transparentBackground}, {call, signal, stdout}) => {
       if (!agent.mode) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
+      possible();
       if (!config.get().config.imagegen) throw new MethodError('imagegen_disabled', 'Image generation is off in the configuration of this APP');
       if (out === undefined && !call.streams?.stdout) throw invalid('Give a path in `out`, or take the image from stdout', '/out');
       if (!call.lent && (out !== undefined || references.length)) throw new MethodError('permission_denied', 'Lend the files with the call: the references with --read, `out` with --write');
@@ -80,6 +86,7 @@ export function imagegenMethods({agent, config, leaseFiles, spawn = spawnMcp}) {
     },
     'account.imagegen': async (_, {call, signal, stdin, stdout}) => {
       await agent.checkAccount({call});
+      possible();
       const {data, ...size} = await (await agent.local()).images.reserved(async draw => draw({...await unpack(await stdin()), signal}), {signal});
       await deliver(await stdout(), data);
       return size;

@@ -138,3 +138,22 @@ test('the model of the key in use is taken, also after a switch', async t => {
   await b.accounts.select({account: 'main'});
   await assert.rejects(ask(b), {code: 'model_not_found', message: /"m"/});
 });
+
+test('the models for a key can be seen before it is kept', async t => {
+  const {b} = await world(t, {configured: [{id: 'own'}]});
+  assert.deepEqual((await b.keyModels(` ${A}\n`)).map(m => m.id), ['m', 'n', 'own']);
+  await assert.rejects(b.keyModels('wrong-key-0000'), {code: 'invalid_key'});
+  assert.equal((await b.status()).state, 'login_required');
+});
+
+test('other models in the configuration reach Codex after the running turns', async t => {
+  const w = await world(t), {b, provider} = w, config = {baseUrl: provider.url, name: 'Stub'};
+  // Without a key there is nothing to restart.
+  await b.reconfigure({...config, models: [{id: 'early'}]});
+  await b.accounts.loginWithKey({key: A, model: 'early'});
+  const {pid} = b.server;
+  await b.reconfigure({...config, models: [{id: 'early'}, {id: 'late', window: 5000}]});
+  assert.notEqual(b.server.pid, pid);
+  await ask(b, {model: 'late'});
+  assert.equal(provider.requests.at(-1).model, 'late');
+});

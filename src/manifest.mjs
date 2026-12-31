@@ -12,9 +12,10 @@ const empty = {type: 'object', additionalProperties: false, properties: {}};
 export const manifest = (root, node) => ({
   handlers: {terminal: terminalHandler(node, `${root}/src/terminal/main.mjs`), main: {run: {command: node, args: ['--no-warnings', `${root}/src/main.mjs`]}, persistent: true, autorun: true, concurrency: 256}},
   features: {
-    ...agentFeatures({title: 'Codex', imagegen: true, terminal: {name: 'codex.terminal', handler: 'terminal'}}),
+    ...agentFeatures({title: 'Codex', imagegen: true, provider: true, terminal: {name: 'codex.terminal', handler: 'terminal'}}),
     codex: {type: 'document', description: 'Codex itself: its terminal, the sign-in and images.', doc: 'Begin with `codex.terminal`: sign in there, choose the connections and settings, and work in sessions. `codex.accounts.*` and `agent.config.set` do the same for scripts.'},
-    ...accountFeatures({name: 'codex', title: 'Codex', login: 'Sign in with a ChatGPT subscription: open `url` and enter `userCode`. `agent.status.changed` tells the end. In a profile it replaces the account of the main APP.'}),
+    ...accountFeatures({name: 'codex', title: 'Codex', login: 'Sign in with a ChatGPT subscription: open `url` and enter `userCode`. `agent.status.changed` tells the end. In a profile it replaces the account of the main APP.',
+      key: 'Or give a `key` of OpenAI, or of the `provider` in the configuration, which also needs a `model`.'}),
     'codex.imagegen': {type: 'method', handler: 'main', description: 'Generate an image and save it as PNG in `out`, or send it to stdout. Takes up to a few minutes.', timeoutMs: null, streams: {stdout: 'optional'},
       lease: 'The files in `references` to read and `out` to write. A path that does not exist cannot be lent: for a new file lend its folder.', schema: {input: {type: 'object', additionalProperties: false, required: ['prompt'], properties: {
         prompt: {type: 'string', minLength: 1, description: 'What to draw, and what to take from each reference.'},

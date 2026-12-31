@@ -101,7 +101,9 @@ export async function startBackend({runtime, home, publish, limits, onStatus, pr
   try {
     const backend = await start({server, runtime, home, publish, limits, onStatus, models, gate, accounts, now, log});
     if (!valid) now.account.expired();
-    return backend;
+    if (!provider) return backend;
+    return {...backend, keyModels: key => provider.look(key),
+      async reconfigure(next) { provider.configure(next); if (provider.key(accounts.selected)) await accounts.refresh(); }};
   } catch (e) { await server.stop(); throw e; }
 }
 
