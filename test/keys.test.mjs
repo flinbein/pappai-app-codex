@@ -123,3 +123,18 @@ test('a key of OpenAI works beside a sign-in of Codex', async t => {
   assert.equal(provider.auth, 'Bearer key-a');
   assert.ok(!readdirSync(join(home, 'logins', account)).includes('key'));
 });
+
+test('the model of the key in use is taken, also after a switch', async t => {
+  const {b, provider} = await world(t), used = async () => { await ask(b); return provider.requests.at(-1).model; };
+  await b.accounts.loginWithKey({key: A, model: 'm'});
+  assert.equal(await used(), 'm');
+  await b.accounts.loginWithKey({key: B, model: 'n', label: 'two'});
+  await b.accounts.select({account: 'two'});
+  assert.equal(await used(), 'n');
+  await b.accounts.settings({account: 'two', model: 'm'});
+  assert.equal(await used(), 'm');
+  // The provider takes it off its list.
+  provider.models = {data: [{id: 'n'}]};
+  await b.accounts.select({account: 'main'});
+  await assert.rejects(ask(b), {code: 'model_not_found', message: /"m"/});
+});

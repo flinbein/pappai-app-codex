@@ -8,7 +8,7 @@ import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { RESTARTED, errorText } from './read.mjs';
 
-const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000, MODELS_MS = 5 * 60_000, REFUSED_MS = 60 * 60_000;
+const CHANGED_MS = 150, PREVIEW = 200, BEGIN_MS = 30_000, MODELS_MS = 5 * 60_000, REFUSED_MS = 60 * 60_000, MODELS_KEPT = 100;
 const STATUS = {completed: 'completed', interrupted: 'interrupted', failed: 'failed'};
 const NO_PROJECT = {config: () => ({}), prepare: async () => ({roots: [], hidden: [], warnings: []})};
 /** A message is a text, or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
@@ -35,12 +35,13 @@ export class Sessions {
    * @param {object} options
    * @param {Gate} [options.gate]  what begins a turn goes through it
    * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
+   * @param {() => {model?: string, effort?: string}} [options.defaults]  the model of the account in use, for sessions without a choice
    * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
    * @param {(lease: string, args: object, signal: AbortSignal) => Promise<object>} options.draw  makes an image for an agent, with the files of its lease
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    */
   constructor(options) {
-    this.#o = {project: NO_PROJECT, idleMs: 10 * 60_000, onExpired: () => {}, gate: new Gate(), log: m => console.error(m), ...options};
+    this.#o = {project: NO_PROJECT, defaults: () => ({}), idleMs: 10 * 60_000, onExpired: () => {}, gate: new Gate(), log: m => console.error(m), ...options};
     const {server} = options;
     const on = (method, handle) => server.on(method, p => { const live = this.#live.get(p.threadId); if (live) handle(live, p); });
     on('turn/started', (live, {turn}) => this.#begin(live, turn.id));
@@ -98,30 +99,46 @@ export class Sessions {
     }
     return this.#models.list.catch(() => null);
   }
-  /** The settings for the next turn: the default model instead of one that the account does not have. The choice itself stays. */
+  /**
+   * What the next turn works with: the model of the session, else that of the account in use, else the default of the provider.
+   * The choice itself stays. {settings, given}: given means that the session has no choice and the account gave the model.
+   */
   async #usable(settings, live) {
-    // Without a choice Codex stays with the default of the time when the thread was made.
-    const model = settings.model ?? live.own;
-    if (!model) return settings;
-    const models = await this.#offered(), lost = Date.now() - (this.#refused.get(model) ?? -Infinity) < REFUSED_MS;
-    if (!models || (!lost && models.some(m => m.id === model))) return settings;
-    const other = models.find(m => m.isDefault);
-    if (!other || other.id === model) return settings;
-    return {...settings, model: other.id, ...(settings.effort && !other.efforts.includes(settings.effort) ? {effort: other.defaultEffort} : {})};
+    const preset = this.#o.defaults(), row = this.#o.index.get(live.session);
+    // Without any choice Codex stays with the default of the time when the thread was made. The model of an account is no such default.
+    const model = settings.model ?? preset.model ?? (live.own === row?.state.accountModel ? undefined : live.own);
+    const models = await this.#offered(), listed = id => models.find(m => m.id === id), refused = id => Date.now() - (this.#refused.get(id) ?? -Infinity) < REFUSED_MS;
+    const using = m => ({settings: {...settings, model: m.id, ...this.#effort(m, settings.effort, preset.effort)}, given: !settings.model && m.id === preset.model});
+    if (settings.model || !preset.model) {
+      if (!models || (model && listed(model) && !refused(model))) return {settings, given: false};
+    } else if (!models) return {settings: {...settings, model, ...(settings.effort ?? preset.effort ? {effort: settings.effort ?? preset.effort} : {})}, given: true};
+    const own = preset.model && listed(preset.model), other = models.find(m => m.isDefault);
+    if (own && !refused(own.id)) return using(own);
+    if (other && other.id !== model) return using(other);
+    // Where it is the only one it is asked again.
+    if (own) return using(own);
+    if (preset.model && !other) throw new MethodError('model_not_found', `The provider does not have the model "${preset.model}" of this account any more. Choose another one for the account`);
+    return {settings, given: false};
+  }
+  /** Codex keeps the effort of the last turn unless it is told another one. */
+  #effort({efforts, defaultEffort}, ...wanted) {
+    const effort = wanted.find(e => e && efforts.includes(e)) ?? defaultEffort;
+    return {effort};
   }
   /** Remembers which model a session works with when it is not the chosen one. Returns what to tell about it, once. */
-  #using(session, {chosen, model}) {
-    const row = this.#o.index.get(session), usedModel = model === chosen ? undefined : model;
-    if (!row || row.state.usedModel === usedModel) return null;
-    this.#o.index.update(session, {state: {...row.state, usedModel}});
-    return usedModel ? `The account does not have the model "${chosen}". This session works with "${usedModel}" until it is back or another one is chosen` : null;
+  #using(session, {chosen, model, given}) {
+    const row = this.#o.index.get(session), usedModel = model === chosen ? undefined : model, accountModel = given ? model : undefined;
+    if (!row || (row.state.usedModel === usedModel && row.state.accountModel === accountModel)) return null;
+    const told = row.state.usedModel === usedModel;
+    this.#o.index.update(session, {state: {...row.state, usedModel, accountModel}});
+    return usedModel && !told ? `The account does not have the model "${chosen}". This session works with "${usedModel}" until it is back or another one is chosen` : null;
   }
 
   // ---- Turns
 
   #begin(live, id) {
     if (live.turn?.id === id || live.last?.turn === id) return;
-    live.turn = {id, output: undefined, done: Promise.withResolvers()};
+    live.turn = {id, model: live.model, output: undefined, done: Promise.withResolvers()};
     live.begun?.(id);
     live.env?.busy(true);
     clearTimeout(live.idle);
@@ -138,20 +155,21 @@ export class Sessions {
       this.#refused.set(live.model, Date.now());
       error += '. The next turn uses the default model of the account. Send the message again';
     }
-    this.#finish(live, {turn: turn.id, status, ...(status === 'completed' && live.turn.output !== undefined ? {output: live.turn.output} : {}), ...(error !== null ? {error} : {})}, info);
+    this.#finish(live, {turn: turn.id, status, ...(status === 'completed' && live.turn.output !== undefined ? {output: live.turn.output} : {}), ...(error !== null ? {error} : {}), ...(live.turn.model ? {model: live.turn.model} : {})}, info);
   }
   #cut(live) {
     if (!live.hidden) this.#o.index.cut(live.session);
     this.#finish(live, {turn: live.turn.id, status: 'failed', error: RESTARTED});
   }
   #finish(live, result, info) {
-    const {done} = live.turn;
+    const {done, model} = live.turn;
     live.turn = null; live.last = result; live.info = info;
     live.running.clear();
     live.env?.busy(false);
     if (!live.hidden) {
       const row = this.#o.index.get(live.session);
-      if (row) this.#o.index.update(live.session, {turn: null, updatedAt: Date.now(), state: {...row.state, lastTurn: result.turn, ...(live.usage ? {usage: live.usage} : {})}});
+      if (row) this.#o.index.update(live.session, {turn: null, updatedAt: Date.now(), state: {...row.state, lastTurn: result.turn, ...(live.usage ? {usage: live.usage} : {}),
+        ...(model ? {models: Object.fromEntries([...Object.entries(row.state.models ?? {}), [result.turn, model]].slice(-MODELS_KEPT))} : {})}});
     }
     this.#changed(live);
     this.#flush(live);
@@ -272,9 +290,13 @@ export class Sessions {
     this.#free();
     this.#slots++;
     try {
-      live.chosen = settings.model ?? live.own;
-      settings = await this.#usable(settings, live);
-      live.model = settings.model ?? live.own;
+      const choice = settings.model, own = live.own;
+      let given;
+      ({settings, given} = await this.#usable(settings, live));
+      live.model = settings.model ?? own;
+      live.given = given;
+      // A default that follows the model of another account replaces nothing that was chosen.
+      live.chosen = choice ?? (given || own === this.#o.index.get(live.session)?.state.accountModel ? live.model : own);
       await live.env?.ensure();
       const {turn} = await this.#o.server.rpc('turn/start', {threadId: live.session, input: itemsOf(input), ...(clientId ? {clientUserMessageId: clientId} : {}), environments: live.env ? [live.env.selection] : [], sandboxPolicy: {type: 'externalSandbox'},
         ...(settings.model ? {model: settings.model} : {}), ...(settings.effort ? {effort: settings.effort} : {}), ...(outputSchema ? {outputSchema} : {})});
@@ -291,12 +313,14 @@ export class Sessions {
     if (!own) lessor = null;
     await this.#o.readLease(lease);
     const live = await this.#open({owner, lessor, lease, settings, access});
+    // A window shows it before the first turn.
+    const first = settings.model ?? this.#o.defaults().model;
     let session = null;
     try {
       const mcp = await live.link.probe(), missing = mcp.filter(m => !m.ok);
       if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
       const {roots, hidden, warnings} = await this.#o.project.prepare({lease, settings, environment: live.env.selection.environmentId});
-      const {thread, model} = await this.#o.server.rpc('thread/start', {cwd: this.#o.server.emptyDir, environments: [], ...(settings.model ? {model: settings.model} : {}),
+      const {thread, model} = await this.#o.server.rpc('thread/start', {cwd: this.#o.server.emptyDir, environments: [], ...(first ? {model: first} : {}),
         developerInstructions: this.#instructions(settings, access), config: this.#config(settings, live, hidden), ...(roots.length ? {selectedCapabilityRoots: roots} : {})});
       session = thread.id;
       live.own = model;
@@ -426,8 +450,9 @@ export class Sessions {
       const running = this.#live.get(session)?.turn;
       if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
       this.#free();
-      const live = await this.#load(row, access), {promise, resolve, reject} = Promise.withResolvers(), {model} = await this.#usable(row.settings, live);
-      if (model !== row.settings.model) await this.#o.server.rpc('thread/settings/update', {threadId: session, model});
+      const live = await this.#load(row, access), {promise, resolve, reject} = Promise.withResolvers(), {settings: {model, effort}} = await this.#usable(row.settings, live);
+      live.model = model ?? live.own;
+      if (model !== row.settings.model) await this.#o.server.rpc('thread/settings/update', {threadId: session, model, ...(effort ? {effort} : {})});
       // Codex answers before it names the turn. Until then a message would meet a turn that nobody knows.
       const timer = setTimeout(() => reject(new MethodError('agent.environment_failed', 'The compaction did not begin')), BEGIN_MS);
       live.begun = resolve;

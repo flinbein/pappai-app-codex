@@ -10,6 +10,7 @@ import { SessionIndex } from '@flinbein/pappai-agent-kit/sessions';
 import { ExecBridge } from '../src/exec-bridge.mjs';
 import { McpGateway } from '../src/mcp-gateway.mjs';
 import { codexBinary } from '../src/server.mjs';
+import { createReads } from '../src/read.mjs';
 import { Sessions } from '../src/sessions.mjs';
 import { codexHome, fakeProvider, once, startServer } from './helpers.mjs';
 
@@ -414,6 +415,54 @@ test('a compaction and a summary work without the chosen model too', async t => 
   const {turn} = await w.sessions.compact(w.index.get(s), {access: ACCESS});
   await w.sessions.wait(s, turn);
   assert.equal(w.provider.requests.at(-1).model, 'gpt-5.4');
+});
+
+test('a session without a choice takes the model of the account in use at every turn', async t => {
+  const list = [offer('gpt-5.4', {isDefault: true}), offer('gpt-5.4-mini'), offer('gpt-5.5', {efforts: ['high'], defaultEffort: 'high'})];
+  let account = {model: 'gpt-5.4-mini', effort: 'low'};
+  const w = await world(t, {models: async () => list, defaults: () => account}), s = await w.create(), used = async () => { const {turn, warnings} = await w.send(s, 'x'); await w.sessions.wait(s, turn); const {model, reasoning} = w.provider.requests.at(-1); return [model, reasoning?.effort, warnings]; };
+  assert.deepEqual(await used(), ['gpt-5.4-mini', 'low', undefined]);
+  account = {model: 'gpt-5.5', effort: 'low'};
+  assert.deepEqual(await used(), ['gpt-5.5', 'high', undefined]);
+  account = {model: 'gpt-5.4-mini'};
+  assert.deepEqual(await used(), ['gpt-5.4-mini', 'medium', undefined]);
+  // An account without a model leaves none of another one behind.
+  account = {};
+  assert.deepEqual(await used(), ['gpt-5.4', 'medium', undefined]);
+  assert.deepEqual(w.index.get(s).settings, {});
+});
+
+test('the model of a session goes before that of the account, which goes before the default', async t => {
+  let list = [offer('gpt-5.4', {isDefault: true}), offer('gpt-5.4-mini'), offer('gpt-5.5')], account = {model: 'gpt-5.4-mini', effort: 'low'};
+  const w = await world(t, {models: async () => list, defaults: () => account}), s = await w.create({settings: {model: 'gpt-5.5', effort: 'medium'}});
+  const used = async () => { const r = await w.run(s, 'x'), {model, reasoning} = w.provider.requests.at(-1); assert.equal(r.model, model); return [model, reasoning?.effort]; };
+  assert.deepEqual(await used(), ['gpt-5.5', 'medium']);
+  list = list.slice(0, 2); w.sessions.accountChanged();
+  assert.deepEqual(await used(), ['gpt-5.4-mini', 'medium']);
+  list = list.slice(0, 1); w.sessions.accountChanged();
+  assert.deepEqual(await used(), ['gpt-5.4', 'medium']);
+  list = [...list, offer('gpt-5.5')]; w.sessions.accountChanged();
+  assert.deepEqual(await used(), ['gpt-5.5', 'medium']);
+});
+
+test('where there is no default the missing model of the account is named, and nobody is asked', async t => {
+  const w = await world(t, {models: async () => [offer('other')], defaults: () => ({model: 'gone'})}), s = await w.create();
+  await assert.rejects(w.send(s, 'x'), {code: 'model_not_found', message: /"gone"/});
+  await assert.rejects(w.sessions.execute({input: 'x', settings: {}, access: ACCESS}), {code: 'model_not_found'});
+  assert.equal(w.provider.requests.length, 0);
+});
+
+test('the result of a turn names its model, and so does its state later', async t => {
+  const w = await world(t), s = await w.create({settings: {model: 'gpt-5.4-mini'}}), done = await w.run(s, 'x');
+  assert.equal(done.model, 'gpt-5.4-mini');
+  assert.equal(w.named('session.turn.output')[0].model, 'gpt-5.4-mini');
+  const failed = await w.run(s, 'fail');
+  assert.deepEqual([failed.status, failed.model], ['failed', 'gpt-5.4-mini']);
+  const reads = createReads({server: w.server, index: w.index});
+  assert.equal((await reads.turn(w.index.get(s), done.turn)).model, 'gpt-5.4-mini');
+  w.index.update(s, {state: {...w.index.get(s).state, models: Object.fromEntries(Array.from({length: 100}, (_, i) => [`t${i}`, 'm']))}});
+  const {turn} = await w.run(s, 'y'), {models} = w.index.get(s).state;
+  assert.deepEqual([Object.keys(models).length, models[turn], 't0' in models], [100, 'gpt-5.4-mini', false]);
 });
 
 // ---- What happens at the same moment

@@ -72,7 +72,8 @@ export function createReads({server, index, running = () => [], usage: used = ()
       const {[turn]: found} = await turns(row, [turn]);
       if (!found) throw new MethodError('agent.turn_not_found', 'No such turn in this session');
       const text = found.status === 'completed' ? await output(row.session, turn) : undefined;
-      return {turn, ...found, ...(text !== undefined ? {output: text} : {})};
+      const model = row.state.models?.[turn];
+      return {turn, ...found, ...(text !== undefined ? {output: text} : {}), ...(model ? {model} : {})};
     },
   };
 }

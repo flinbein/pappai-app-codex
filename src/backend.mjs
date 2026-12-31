@@ -122,7 +122,7 @@ async function start({server, runtime, home, publish, limits, onStatus, models, 
     const files = await leaseFiles(lease);
     try { return await images.drawTo({...args, files, signal}); } finally { files.close(); }
   };
-  const sessions = now.sessions = new Sessions({server, index, exec, gate, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), models, log});
+  const sessions = now.sessions = new Sessions({server, index, exec, gate, gateway, limits, publish, readLease, draw, project: createProject(), onExpired: () => account.expired(), models, defaults: () => accounts.defaults, log});
   clearWindows(log);
   account.onChange(() => sessions.accountChanged());
   account.onChange(onStatus);
