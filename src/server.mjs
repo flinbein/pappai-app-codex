@@ -28,18 +28,22 @@ export function codexBinary() {
   return file;
 }
 
+const secrets = new Set();
+/** A key that redact() cannot know by its form. A very short one would tear ordinary words. */
+export const hide = secret => { if (secret.length >= 8) secrets.add(secret); };
 /** Tokens in the text of an error, whatever wrote it. */
-export const redact = text => String(text).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
+export const redact = text => [...secrets].reduce((t, s) => t.replaceAll(s, '***'), String(text)).replace(/\b(sk-[\w-]{8,}|eyJ[\w-]+\.[\w.-]+)/g, '***').replace(/(Bearer\s+)\S+/gi, '$1***');
 
 /** Emits the notifications of the server by their method (`error` as `turn/error`: an emitter throws an `error` that nobody hears), each also as `notification` (method, params), `lost` when it went away and `back` when a new one is ready. */
 export class AppServer extends EventEmitter {
-  #child = null; #pending = new Map(); #id = 0; #stopped = false; #attempt = 0; #timer; #ready; #changing = false; #home; #command; #delays; #log;
+  #child = null; #pending = new Map(); #id = 0; #stopped = false; #attempt = 0; #timer; #ready; #changing = false; #home; #command; #delays; #log; #launch;
 
-  constructor({home, command = codexBinary(), delays = [250, 1000, 5000], log = m => console.error(m)}) {
+  /** launch: more flags and variables, asked at every start. A secret belongs into a variable: everybody can read the arguments of a process. */
+  constructor({home, command = codexBinary(), delays = [250, 1000, 5000], launch = () => ({}), log = m => console.error(m)}) {
     super();
     this.setMaxListeners(0);
     this.#home = join(home, 'codex');
-    this.#command = command; this.#delays = delays; this.#log = log;
+    this.#command = command; this.#delays = delays; this.#log = log; this.#launch = launch;
     this.version = null;
     // The working directory of every thread on this side: Codex would read .codex of any other.
     this.emptyDir = join(home, 'empty');
@@ -54,8 +58,9 @@ export class AppServer extends EventEmitter {
   #start() {
     if (!this.#ready || this.#ready.settled) { this.#ready = Promise.withResolvers(); this.#ready.promise.catch(() => {}); }
     const ready = this.#ready;
-    const child = this.#child = spawn(this.#command, ['app-server', ...CONFIG.flatMap(c => ['-c', c])],
-      {cwd: this.emptyDir, env: {...process.env, HOME: this.#home, CODEX_HOME: this.#home, CODEX_EXEC_SERVER_URL: 'none'}, stdio: ['pipe', 'pipe', 'pipe']});
+    const {flags = [], env = {}} = this.#launch();
+    const child = this.#child = spawn(this.#command, ['app-server', ...[...CONFIG, ...flags].flatMap(c => ['-c', c])],
+      {cwd: this.emptyDir, env: {...process.env, ...env, HOME: this.#home, CODEX_HOME: this.#home, CODEX_EXEC_SERVER_URL: 'none'}, stdio: ['pipe', 'pipe', 'pipe']});
     let ended = false;
     const end = reason => {
       if (ended) return;

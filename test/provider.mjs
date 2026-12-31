@@ -2,12 +2,17 @@
 import { createServer } from 'node:http';
 
 /** answer(request, last): {text} | {call: {name, namespace?, args}} | {calls: […]} | {exec: SCRIPT} | {status, message?, code?, type?}; `last` is the JSON of the last input item. */
-export async function fakeProvider(t, answer = () => ({text: 'ok'})) {
-  const provider = {requests: [], answer};
+/** models: what GET /models answers, or a status; keys: those it accepts, any without them. */
+export async function fakeProvider(t, answer = () => ({text: 'ok'}), {models = 404, keys = null} = {}) {
+  const provider = {requests: [], answer, models, keys};
   const server = createServer(async (req, res) => {
     const parts = [];
     for await (const p of req) parts.push(p);
     const body = JSON.parse(Buffer.concat(parts).toString() || '{}');
+    const say = (status, value) => { res.writeHead(status, {'content-type': 'application/json'}).end(JSON.stringify(value)); };
+    if (provider.keys && !provider.keys.includes(req.headers.authorization?.replace('Bearer ', ''))) { say(401, {error: {message: `Invalid key ${req.headers.authorization}`}}); return; }
+    if (req.url.endsWith('/models') && req.method === 'GET' && typeof provider.models !== 'number') { say(200, provider.models); return; }
+    if (req.url.endsWith('/responses') && !body.input) { say(400, {error: {message: 'missing input'}}); return; }
     if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }
     provider.requests.push(body);
     provider.auth = req.headers.authorization;
